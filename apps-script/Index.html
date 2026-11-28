@@ -324,7 +324,6 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
       <div class="meter"><i id="dCovBar"></i></div>
     </div>
     <div class="card"><h3>إنجاز الحصر حسب القطاع</h3><p class="hint">الوحدة بتتحسب «مكتمل حصرها» لو اتسجل عليها بنود أو اتأكد إنها خالية من المتروكات. المرور الدوري بيتفتح حسب اللي الإدارة محدداه لكل قطاع.</p><div id="dProg"></div></div>
-    <div class="card"><h3>توزيع القيود حسب القطاع</h3><div id="dSectors"></div></div>
   </section>
 
   <!-- كل القيود -->
@@ -651,7 +650,7 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
   // لوحة المتابعة فيها: الملخص والتنبيهات + الوحدات + كل القيود
   var DSUB_LABEL = { dash: "الملخص والتنبيهات", units: "الوحدات", all: "كل القيود" };
   var dashSub = store.get("mt.dsub") || "dash";
-  function dashSubs(){ var c = B.can, a = []; if(c.dash || B.me.role === "admin") a.push("dash"); if(c.units){ a.push("units"); a.push("all"); } return a; }
+  function dashSubs(){ var c = B.can, a = []; if(c.dash || B.me.role === "admin") a.push("dash"); if(c.units) a.push("units"); return a; }   // «كل القيود» اتشالت: الوحدات بتعرض نفس البيانات
   function showView(v){
     current = v;
     $$("#tabs button").forEach(function(b){ b.setAttribute("aria-selected", String(b.getAttribute("data-view") === v)); });
@@ -1024,8 +1023,6 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
       $("#dCovHint").textContent = cov === null ? "لا توجد عناصر معتمدة لسه لقياس الالتزام." : (d.verified - d.overdueCount) + " من " + d.verified + " عنصر اتعمل عليهم مرور خلال آخر " + d.overdueDays + " أيام.";
       $("#dCovBar").style.width = (cov || 0) + "%"; $("#dCovBar").style.background = cc === "good" ? "var(--green)" : cc === "warn" ? "var(--amber)" : "var(--red)";
       $("#dProg").innerHTML = (d.progress || []).length ? '<div class="hbars">' + d.progress.map(function(p){ var pc = Math.round(p.done * 100 / p.total); return '<div class="hbar"><span class="lbl">'+bd(p.sector)+(p.complete ? ' ✅' : '')+'</span><span class="track"><i style="width:'+pc+'%;background:'+(p.complete ? 'var(--green)' : 'var(--steel)')+'"></i></span><b class="num">'+fmt(p.done)+' / '+fmt(p.total)+'</b></div>'; }).join("") + '</div>' : '<div class="empty">لا توجد بيانات بعد.</div>';
-      var max = Math.max.apply(null, d.bySector.map(function(x){ return x.n; }).concat([1]));
-      $("#dSectors").innerHTML = d.bySector.length ? '<div class="hbars">' + d.bySector.map(function(x){ return '<div class="hbar"><span class="lbl">'+bd(x.k)+'</span><span class="track"><i style="width:'+(x.n/max*100)+'%"></i></span><b>'+fmt(x.n)+'</b></div>'; }).join("") + '</div>' : '<div class="empty">لا توجد بيانات بعد.</div>';
     }).catch(function(err){ toast(errMsg(err)); });
   }
 

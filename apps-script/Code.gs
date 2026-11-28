@@ -198,7 +198,7 @@ function values_(sh, width, from) {
 // ذاكرة داخل الطلب الواحد: كل قيمة بتتقري مرة واحدة بس (بدل مرة لكل قيد)
 let _memo = {};
 function memo_(k, fn) { if (!Object.prototype.hasOwnProperty.call(_memo, k)) _memo[k] = fn(); return _memo[k]; }
-function forget_(k) { delete _memo[k]; }
+function forget_(k) { delete _memo[k]; if (k === 'entries' || k === 'empty') delete _memo.doneUnits; }
 
 function overdueDays_() { return memo_('overdue', overdueDaysRaw_); }
 function overdueDaysRaw_() {
@@ -888,11 +888,16 @@ function emptyUnits_() { return memo_('empty', function () {
     .map(function (r, i) { return { sector: String(r[0]).trim(), unit: String(r[1]).trim(), by: String(r[2]), user: String(r[3]), date: String(r[4]), row: i + 2 }; });
 }); }
 /** {total, done, left}: الوحدة بتتحسب محصورة لو عليها بند أو اتعلّم عليها «مفيش متروكات». */
+// الوحدات المحصورة لكل قطاع (بتتحسب مرة واحدة في الطلب بدل مرة لكل قطاع)
+function doneUnits_() { return memo_('doneUnits', function () {
+  const m = {};
+  entries_().forEach(function (e) { (m[e.sector] = m[e.sector] || {})[String(e.unit).toUpperCase()] = 1; });
+  emptyUnits_().forEach(function (x) { (m[x.sector] = m[x.sector] || {})[x.unit.toUpperCase()] = 1; });
+  return m;
+}); }
 function sectorProgress_(sector) {
-  const list = sectorUnits_(sector), have = {};
+  const list = sectorUnits_(sector), have = doneUnits_()[sector] || {};
   if (!list.length) return { sector: sector, total: 0, done: 0, left: 0, complete: true };
-  entries_().forEach(function (e) { if (e.sector === sector) have[String(e.unit).toUpperCase()] = 1; });
-  emptyUnits_().forEach(function (x) { if (x.sector === sector) have[x.unit.toUpperCase()] = 1; });
   let done = 0; list.forEach(function (u) { if (have[u.toUpperCase()]) done++; });
   return { sector: sector, total: list.length, done: done, left: list.length - done, complete: done >= list.length };
 }
@@ -1065,8 +1070,6 @@ function dashboard(token) {
   const verified = all.filter(function (e) { return e.verified; });
   const overdue = verified.filter(function (e) { return e.overdue; });
   const flagged = all.filter(function (e) { return e.flag; });
-  const bySector = {};
-  all.forEach(function (e) { bySector[e.sector] = (bySector[e.sector] || 0) + 1; });
   // إنجاز الحصر: الوحدات اللي اتحصرت (عليها بنود أو «مفيش متروكات») من وحدات كل قطاع
   const progress = lists_().sectors.filter(function (s) { return inScope_(u, s) && sectorUnits_(s).length; }).map(sectorProgress_);
   const unitsTotal = progress.reduce(function (n, p) { return n + p.total; }, 0), unitsDone = progress.reduce(function (n, p) { return n + p.done; }, 0);
@@ -1080,7 +1083,6 @@ function dashboard(token) {
     verified: verified.length, flagged: flagged.length, overdueCount: overdue.length,
     coverage: verified.length ? Math.round((verified.length - overdue.length) / verified.length * 100) : null,
     overdueDays: overdueDays_(),
-    bySector: Object.keys(bySector).map(function (k) { return { k: k, n: bySector[k] }; }).sort(function (a, b) { return b.n - a.n; }),
     flaggedList: flagged.slice(0, 60),
     overdueList: overdue.sort(function (a, b) { return b.daysSince - a.daysSince; }).slice(0, 60)
   };
