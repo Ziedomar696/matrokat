@@ -887,6 +887,28 @@ function sectorEntries(token, f) {
   return { needSector: false, list: list, empty: empty };
 }
 
+/** ملخص القطاع بالوحدة (من غير حد أقصى): كل وحدة عليها كام بند ومين سجّلها. البنود نفسها بتتجاب لما الوحدة تتفتح. */
+function sectorSummary(token, sector) {
+  const u = auth_(token);
+  sector = String(sector || '').trim();
+  mustScope_(u, sector);
+  const m = {}, order = [];
+  entries_().forEach(function (e) {
+    if (e.sector !== sector) return;
+    const k = String(e.unit).toUpperCase();
+    let g = m[k];
+    if (!g) { g = m[k] = { unit: e.unit, n: 0, qty: 0, flags: 0, users: {}, last: '' }; order.push(g); }
+    g.n++; g.qty += Number(e.qty) || 0; if (e.flag) g.flags++;
+    g.users[e.guardUser] = e.guardName;
+    if (String(e.guardDate) > g.last) g.last = String(e.guardDate);
+  });
+  return {
+    units: order.map(function (g) { return { unit: g.unit, n: g.n, qty: g.qty, flags: g.flags, last: g.last,
+      users: Object.keys(g.users).map(function (k) { return { user: k, name: g.users[k] }; }) }; }),
+    empty: emptyUnits_().filter(function (x) { return x.sector === sector; }).map(function (x) { return { unit: x.unit, by: x.by, user: x.user, date: x.date }; })
+  };
+}
+
 // ---------------------------------------------------------------- حصر القطاع (المرور الدوري بيتفتح بعد ما كل الوحدات تتحصر)
 function emptyUnits_() { return memo_('empty', function () {
   return values_(emptySheet_(), X_HEADERS.length).filter(function (r) { return String(r[0]).trim() && String(r[1]).trim(); })
