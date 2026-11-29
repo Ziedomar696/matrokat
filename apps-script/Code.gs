@@ -809,8 +809,14 @@ function clientEntry_(e) {
   const o = Object.assign({}, e); delete o.row; delete o.photoId;
   o.verified = e.hoStatus === HO.done;
   o.daysSince = daysSince_(e.lastCheck || e.hoDate);
-  o.overdue = o.verified && o.daysSince !== null && o.daysSince > overdueDays_();
+  // «متأخر عليه مرور» بيتحسب بس في القطاعات اللي المرور فيها شغال (مش مقفول ولا مستني اكتمال الحصر)
+  o.overdue = o.verified && o.daysSince !== null && o.daysSince > overdueDays_() && patrolActive_(e.sector);
   return o;
+}
+function patrolActive_(sector) {
+  const m = memo_('pactive', function () { return {}; });
+  if (!(sector in m)) { const mode = patrolMode_(sector); m[sector] = mode === 'open' || (mode === 'auto' && sectorProgress_(sector).complete); }
+  return m[sector];
 }
 function daysSince_(stamp) {
   const m = String(stamp || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -965,7 +971,7 @@ function savePatrolModes(token, map) {
     let r = -1;
     values_(sh, 1).forEach(function (x, i) { if (String(x[0]).trim() === PATROL_KEY) r = i + 2; });
     if (r > 0) sh.getRange(r, 2).setValue(JSON.stringify(out)); else sh.appendRow([PATROL_KEY, JSON.stringify(out)]);
-    forget_('pmodes');
+    forget_('pmodes'); forget_('pactive');
   } finally { lock.releaseLock(); }
   return adminData(token);
 }
@@ -978,12 +984,12 @@ function cctvModes_() { return memo_('cmodes', function () {
   return m;
 }); }
 function cctvMode_(sector) { const m = cctvModes_()[sector]; return PATROL_MODES[m] ? m : 'auto'; }
-/** لقطات الكاميرا في القطاع: تلقائي = بعد اكتمال الحصر · مفتوح · مقفول (الإدارة دايمًا مفتوح). */
+/** لقطات الكاميرا في القطاع: تلقائي = بعد اكتمال الحصر · مفتوح · مقفول. */
 function cctvState_(u, sector) {
   const mode = cctvMode_(sector), p = sectorProgress_(sector);
   let open, why = '';
-  if (u.role === 'admin') open = true;
-  else if (mode === 'closed') { open = false; why = 'closed'; }
+  // الإدارة كمان بتمشي على نفس التحكم هنا (تفتحها من «التحكم في المرور ولقطات الكاميرا»)
+  if (mode === 'closed') { open = false; why = 'closed'; }
   else if (mode === 'open') open = true;
   else { open = p.complete; if (!open) why = 'progress'; }
   return Object.assign({ open: open, mode: mode, why: why }, p);
@@ -1203,6 +1209,7 @@ function dashboard(token) {
   const all = scopedEntries_(u).map(clientEntry_);
   const verified = all.filter(function (e) { return e.verified; });
   const overdue = verified.filter(function (e) { return e.overdue; });
+  const activeVerified = verified.filter(function (e) { return patrolActive_(e.sector); });
   const flagged = all.filter(function (e) { return e.flag; });
   // إنجاز الحصر: الوحدات اللي اتحصرت (عليها بنود أو «مفيش متروكات») من وحدات كل قطاع
   const progress = lists_().sectors.filter(function (s) { return inScope_(u, s) && sectorUnits_(s).length; }).map(sectorProgress_);
@@ -1215,7 +1222,8 @@ function dashboard(token) {
     approved: all.filter(function (e) { return e.supStatus === SUP.approved; }).length,
     rejected: all.filter(function (e) { return e.supStatus === SUP.rejected; }).length,
     verified: verified.length, flagged: flagged.length, overdueCount: overdue.length,
-    coverage: verified.length ? Math.round((verified.length - overdue.length) / verified.length * 100) : null,
+    activeVerified: activeVerified.length,
+    coverage: activeVerified.length ? Math.round((activeVerified.length - overdue.length) / activeVerified.length * 100) : null,
     overdueDays: overdueDays_(),
     flaggedList: flagged.slice(0, 60),
     overdueList: overdue.sort(function (a, b) { return b.daysSince - a.daysSince; }).slice(0, 60)
