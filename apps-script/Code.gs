@@ -385,7 +385,7 @@ function autoApprove_() {
       }
       if (changed) cols.forEach(function (h) { sh.getRange(2, EC[h] + 1, n, 1).setValues(data[h]); });
     }
-    p.setProperty('AUTO_APPROVED_V1', '1');
+    entriesChanged_(); p.setProperty('AUTO_APPROVED_V1', '1');
   } finally { lock.releaseLock(); }
 }
 
@@ -401,7 +401,7 @@ function dropPhotos_() {
     if (id) { try { DriveApp.getFolderById(id).setTrashed(true); } catch (e) {} p.deleteProperty('PHOTOS_FOLDER'); }
     const sh = entriesSheet_(), n = sh.getLastRow() - 1;
     if (n > 0) sh.getRange(2, EC['صورة (Drive ID)'] + 1, n, 1).clearContent();
-    p.setProperty('PHOTOS_DROPPED_V1', '1');
+    entriesChanged_(); p.setProperty('PHOTOS_DROPPED_V1', '1');
   } finally { lock.releaseLock(); }
 }
 
@@ -457,7 +457,7 @@ function migrateSectors_() {
     });
     DEFAULT_SECTORS.forEach(function (v) { if (!have[v]) ls.appendRow([KIND.sector, v, 'نعم', '', '', '']); });
     dropCache_('lists'); dropCache_('users');
-    p.setProperty('SECTORS_V2', '1');
+    entriesChanged_(); p.setProperty('SECTORS_V2', '1');
   } finally { lock.releaseLock(); }
 }
 
@@ -564,7 +564,7 @@ function migrateSectorsV3_() {
     editsSheet_().appendRow(["'" + stamp_(new Date()), 'system', '—', 'نقل القطاعات القديمة', del.length + ' قطاع قديم اتمسح',
       moved + ' سجل اتنقل لقطاع جديد · ' + fixed + ' وحدة اتظبط اسمها على القايمة']);
     dropCache_('lists'); dropCache_('users'); forget_('entries');
-    p.setProperty('SECTORS_V3', '1');
+    entriesChanged_(); p.setProperty('SECTORS_V3', '1');
   } finally { lock.releaseLock(); }
 }
 
@@ -717,7 +717,7 @@ function renameItem(token, from, to) {
       if (ch) r.setValues(v);
     };
     const es = entriesSheet_();
-    fix(es, EC['الصنف'] + 1); fix(patrolsSheet_(), 4);
+    fix(es, EC['الصنف'] + 1); fix(patrolsSheet_(), 4); entriesChanged_();
     editsSheet_().appendRow(["'" + stamp_(new Date()), u.username, '—', 'تعديل اسم صنف', from, to + ' (' + n + ' قيد)']);
     dropCache_('lists'); forget_('entries');
   } finally { lock.releaseLock(); }
@@ -787,11 +787,45 @@ function liveRow_(r) { return r[EC['رقم القيد']] && !String(r[EC['محذ
 
 /** كل القيود (غير الممسوحة)، الأحدث الأول. */
 function entries_() { return memo_('entries', entriesRaw_); }
+// السرعة: قراية شيت القيود كله (عشرات الآلاف من السطور) بتاخد ثواني. فبنحفظ نسخة مضغوطة منه في الكاش
+// بتتجدد لوحدها بعد أي تسجيل/تعديل/مسح/مرور (E_VER)، أو لو عدد السطور اتغيّر، أو بعد ١٠ دقايق (لو حد عدّل في الشيت بإيده).
 function entriesRaw_() {
-  const out = [];
-  const rows = values_(entriesSheet_(), E_HEADERS.length);
-  for (let i = rows.length - 1; i >= 0; i--) if (liveRow_(rows[i])) out.push(rowToEntry_(rows[i], i + 2));
-  return out;
+  const sh = entriesSheet_(), tag = (PropertiesService.getScriptProperties().getProperty('E_VER') || '0') + '|' + sh.getLastRow();
+  let rows = cacheGetBig_('erows', tag);
+  if (!rows) {
+    rows = [];
+    const all = values_(sh, E_HEADERS.length);
+    for (let i = all.length - 1; i >= 0; i--) if (liveRow_(all[i])) rows.push([i + 2].concat(all[i]));
+    cachePutBig_('erows', tag, rows);
+  }
+  return rows.map(function (r) { return rowToEntry_(r.slice(1), r[0]); });
+}
+/** بعد أي كتابة في شيت القيود: النسخة اللي في الكاش تتجدد. */
+function entriesChanged_() {
+  PropertiesService.getScriptProperties().setProperty('E_VER', String(Date.now()) + Math.floor(Math.random() * 1000));
+  forget_('entries');
+}
+const BIG_CHUNK = 90000;
+function cachePutBig_(name, tag, data) {
+  try {
+    const b64 = Utilities.base64Encode(Utilities.gzip(Utilities.newBlob(JSON.stringify(data), 'application/json')).getBytes());
+    const n = Math.ceil(b64.length / BIG_CHUNK), obj = {};
+    for (let i = 0; i < n; i++) obj[name + '|' + i] = b64.substr(i * BIG_CHUNK, BIG_CHUNK);
+    obj[name + '|meta'] = JSON.stringify({ tag: tag, n: n });
+    CacheService.getScriptCache().putAll(obj, 600);
+  } catch (e) {}
+}
+function cacheGetBig_(name, tag) {
+  try {
+    const c = CacheService.getScriptCache(), meta = c.get(name + '|meta');
+    if (!meta) return null;
+    const m = JSON.parse(meta);
+    if (m.tag !== tag) return null;
+    const keys = []; for (let i = 0; i < m.n; i++) keys.push(name + '|' + i);
+    const got = c.getAll(keys); let b64 = '';
+    for (let i = 0; i < keys.length; i++) { if (!got[keys[i]]) return null; b64 += got[keys[i]]; }
+    return JSON.parse(Utilities.ungzip(Utilities.newBlob(Utilities.base64Decode(b64), 'application/x-gzip')).getDataAsString());
+  } catch (e) { return null; }
 }
 function rowOfId_(sh, id) {
   id = String(id || '').trim();
@@ -865,6 +899,7 @@ function addEntry(token, d) {
     row[EC['تاريخ الحصر']] = "'" + now; row[EC['حالة المشرف']] = SUP.approved; row[EC['المشرف']] = u.name; row[EC['تاريخ المراجعة']] = "'" + now;
     row[EC['حالة المطابقة']] = HO.done; row[EC['تاريخ المطابقة']] = "'" + now;
     entriesSheet_().appendRow(row);
+    entriesChanged_();
     return { id: id };
   } finally { lock.releaseLock(); }
 }
@@ -1121,7 +1156,7 @@ function review(token, id, approve) {
     const sh = entriesSheet_(), now = stamp_(new Date());
     const set = function (h, v) { sh.getRange(e.row, EC[h] + 1).setValue(v); };
     set('حالة المشرف', approve ? SUP.approved : SUP.rejected); set('المشرف', u.name); set('تاريخ المراجعة', "'" + now);
-    set('حالة المطابقة', approve ? HO.done : HO.none); set('تاريخ المطابقة', approve ? "'" + now : '');
+    set('حالة المطابقة', approve ? HO.done : HO.none); set('تاريخ المطابقة', approve ? "'" + now : ''); entriesChanged_();
   } finally { lock.releaseLock(); }
   return reviewList(token);
 }
@@ -1161,6 +1196,7 @@ function patrol(token, id, status) {
     sh.getRange(e.row, EC['الحالة الميدانية'] + 1).setValue(status === 'موجود' ? '' : status);
     sh.getRange(e.row, EC['آخر مرور'] + 1).setValue("'" + now);
     sh.getRange(e.row, EC['آخر مرور بواسطة'] + 1).setValue(u.name + ' (' + ROLES[u.role] + ')');
+    entriesChanged_();
   } finally { lock.releaseLock(); }
   if (status !== 'موجود') alertMissing_(e, status, u);
   return { ok: true };
@@ -1349,6 +1385,7 @@ function updateEntry(token, id, d) {
     });
     if (next['حالة المطابقة'] === HO.done && e.hoStatus !== HO.done) sh.getRange(e.row, EC['تاريخ المطابقة'] + 1).setValue("'" + now);
     if (changed) sh.getRange(e.row, EC['آخر تعديل'] + 1).setValue(u.username + ' ' + now);
+    entriesChanged_();
   } finally { lock.releaseLock(); }
   return getEntry(token, id);
 }
@@ -1364,6 +1401,7 @@ function deleteEntry(token, id) {
     mustScope_(u, e.sector);
     const now = stamp_(new Date());
     entriesSheet_().getRange(e.row, EC['محذوف'] + 1).setValue(u.username + ' ' + now);
+    entriesChanged_();
     editsSheet_().appendRow(["'" + now, u.username, e.id, 'مسح القيد', '', 'محذوف']);
   } finally { lock.releaseLock(); }
   return { ok: true };
