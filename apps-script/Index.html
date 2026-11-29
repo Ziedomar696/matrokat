@@ -137,9 +137,17 @@ tr.ugh td .m{font-weight:500;font-size:12.5px;color:var(--muted);margin-inline-s
 #aUnitItems{display:grid;gap:8px}
 .mprog{display:grid;gap:6px;margin:6px 0 10px}
 #mSeg{margin-bottom:10px}
+.schsec{display:grid;gap:6px;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--surface-2);margin-bottom:8px}
+.schsec .ulist button.done{border-style:solid;border-color:var(--green);background:var(--green-bg);color:var(--green)}
+.wk{width:100%;border-collapse:collapse;font-size:13px}
+.wk th,.wk td{border:1px solid var(--line);padding:6px 8px;vertical-align:top;text-align:start}
+.wk tr.today td{background:var(--amber-bg)}
+.wk td .u{display:inline-block;direction:ltr;margin:2px 4px;font-size:12.5px}
 .pclist{display:grid;gap:6px}
 .pcrow{display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:10px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
 .pcrow .hint{margin:2px 0 0}
+.pcrow{grid-template-columns:minmax(0,1fr) auto}
+.pcsel{display:flex;gap:6px}.pcsel label{display:grid;gap:2px;font-size:11.5px;color:var(--muted)}.pcsel select{width:100px}
 .ulist{display:flex;flex-wrap:wrap;gap:6px}
 .combo{position:relative}
 select.combo-src{display:none!important}
@@ -279,6 +287,12 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
 
   <!-- المرور الدوري -->
   <section data-v="patrol" style="display:grid;gap:14px" hidden>
+    <div class="card" id="schCard" hidden>
+      <h2>📅 جدول مرورك <span class="chip" id="schShift"></span></h2>
+      <p class="hint" id="schHint"></p>
+      <div id="schBody"></div>
+      <label class="chk" style="margin-top:8px"><input type="checkbox" id="pSchOnly" checked> اعرض وحدات جدولي بس في المرور تحت</label>
+    </div>
     <div class="card">
       <h2>المرور الدوري على المتروكات</h2>
       <p class="hint">الهدف التأكد إن كل حاجة لسه في مكانها. اختار القطاع (والوحدة لو عايز)، وسجّل حالة كل عنصر. كل مرور بيوصل لمشرف أمن إعمار بتوقيته.</p>
@@ -292,6 +306,16 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
       <div class="plist" id="pList"></div>
     </div>
     <div class="card" id="pMineCard"><h2>جولاتي الأخيرة</h2><div id="pMine"></div></div>
+    <div class="card" id="wkCard" hidden>
+      <h2>📅 جدول مرور المشرفين — الأسبوع</h2>
+      <p class="hint">وحدات القطاع اللي عليها بنود بتتقسم على ٧ أيام (من السبت للجمعة). مشرف الصبح (٧ص–٧م) ومشرف الليل (٧م–٧ص) كل واحد بيلف على كل الوحدات في الأسبوع، ومحدش فيهم بيمر على نفس الوحدة في نفس اليوم. الترتيب بيتغيّر كل أسبوع علشان ما يتكررش.</p>
+      <div class="bar-row">
+        <label class="f">القطاع<select id="wkSector"></select></label>
+        <label class="f">الأسبوع<select id="wkWeek"><option value="-1">اللي فات</option><option value="0" selected>الأسبوع ده</option><option value="1">الجاي</option></select></label>
+      </div>
+      <div class="status" id="wkStatus"></div>
+      <div id="wkBody"></div>
+    </div>
     <div class="card" id="evCard">
       <h2>سجل جولات المرور</h2>
       <p class="hint">كل مرور بيظهر هنا فورًا بتوقيته، علشان تتابع انتظام الجولات أول بأول.</p>
@@ -416,9 +440,9 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
       </div>
     </form>
     <div class="card" id="patrolCtl">
-      <h2>التحكم في المرور الدوري</h2>
-      <p class="hint">لكل قطاع: <b>تلقائي</b> = المرور بيتفتح لمشرف الأمن لوحده لما كل وحدات القطاع تتحصر · <b>مفتوح</b> = يمروا دلوقتي حتى لو الحصر ما خلصش · <b>مقفول</b> = محدش يمر في القطاع ده (غير المكتب الرئيسي) لحد ما تفتحه.</p>
-      <div class="bar-row"><label class="f">غيّر كل القطاعات مرة واحدة<select id="pcAll"><option value="">—</option></select></label></div>
+      <h2>التحكم في المرور الدوري ولقطات الكاميرا</h2>
+      <p class="hint">لكل قطاع: <b>تلقائي</b> = المرور بيتفتح لمشرف الأمن لوحده لما كل وحدات القطاع تتحصر · <b>مفتوح</b> = يمروا دلوقتي حتى لو الحصر ما خلصش · <b>مقفول</b> = محدش يمر في القطاع ده (غير المكتب الرئيسي) لحد ما تفتحه. ونفس الاختيارات للقطات الكاميرا (تلقائي = بعد اكتمال الحصر).</p>
+      <div class="bar-row"><label class="f">المرور لكل القطاعات<select id="pcAll"><option value="">—</option></select></label><label class="f">الكاميرا لكل القطاعات<select id="pcAllC"><option value="">—</option></select></label></div>
       <div class="pclist" id="pcBody"></div>
       <div class="actions"><button class="solid" id="pcSave" type="button">حفظ</button></div>
     </div>
@@ -486,6 +510,7 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
       <div class="secpick" id="uSecs"></div>
       <span class="hint">هيشوف ويسجّل ويتنبّه على القطاعات المعلّم عليها بس.</span>
     </div>
+    <label class="f" id="uShiftRow">الوردية (لجدول المرور)<select id="uShift"><option value="">حسب الساعة</option><option value="day">صبح (٧ص–٧م)</option><option value="night">ليل (٧م–٧ص)</option></select></label>
     <label class="f"><span id="uPassLbl">كلمة السر</span><input id="uPass" type="text" dir="ltr" autocomplete="new-password"></label>
     <label style="display:flex;gap:8px;align-items:center" id="uActiveRow"><input type="checkbox" id="uActive" checked style="width:auto"> الحساب شغال</label>
     <div class="status err" id="uMsg"></div>
@@ -935,7 +960,11 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
 
   // ================================================================ patrol
   function loadPatrolTab(){
-    $("[data-v=patrol] > .card:first-child").hidden = !B.can.patrol; $("#pMineCard").hidden = !B.can.patrol; $("#evCard").hidden = !B.can.events;
+    $("#schCard").nextElementSibling.hidden = !B.can.patrol; $("#pMineCard").hidden = !B.can.patrol; $("#evCard").hidden = !B.can.events;
+    $("#schCard").hidden = !(B.can.patrol && B.can.add);
+    $("#wkCard").hidden = !(B.me.role === "admin" || B.can.dash || B.can.units);
+    if(!$("#schCard").hidden) loadSchedule();
+    if(!$("#wkCard").hidden){ if(!$("#wkSector").options.length) options($("#wkSector"), B.sectors, null); loadWeek(); }
     if(B.can.patrol) loadPatrolMine();
     if(B.can.events) loadEvents();
   }
@@ -948,6 +977,40 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
       $("#pMine").innerHTML = table(["التاريخ","الوحدة","الصنف","الحالة"], list.map(function(p){ return ['<span class="num">'+esc(p.date)+'</span>','<span class="num">'+esc(p.unit)+'</span>',esc(p.item),'<span class="pill '+(p.status === "موجود" ? "p-green" : "p-red")+'">'+esc(p.status)+'</span>']; }));
     }).catch(function(){});
   }
+  // ===== جدول المرور =====
+  var SCH = null;
+  function schSet(){ var m = {}; (SCH && SCH.sectors || []).forEach(function(x){ x.units.forEach(function(u){ m[x.sector + "|" + u.toUpperCase()] = 1; }); }); return m; }
+  function loadSchedule(){
+    $("#schBody").innerHTML = '<div class="empty">بيحمّل…</div>';
+    return run("mySchedule", TOKEN).then(function(r){
+      SCH = r;
+      $("#schShift").textContent = "وردية " + r.shiftLabel + " · " + r.dayName + " " + r.day.slice(8, 10) + "/" + r.day.slice(5, 7);
+      $("#schHint").textContent = (r.fromUser ? "" : "الوردية متحددة حسب الساعة (الإدارة تقدر تحدد وردية حسابك). ") + "دي الوحدات المطلوب تمر عليها في ورديتك النهارده. الأخضر = اتعمل عليها مرور في الوردية دي.";
+      $("#schBody").innerHTML = r.sectors.length ? r.sectors.map(function(x){
+        var done = {}; x.done.forEach(function(u){ done[u.toUpperCase()] = 1; });
+        return '<div class="schsec"><div><b>'+bd(x.sector)+'</b> <span class="hint">· اتعمل <b class="num">'+x.done.length+'</b> من <span class="num">'+x.units.length+'</span> وحدة</span>'+(x.open ? "" : ' <span class="pill p-amber">🔒 المرور مقفول</span>')+'</div>' +
+          (x.units.length ? '<div class="ulist">' + x.units.map(function(u){ return '<button type="button" class="'+(done[u.toUpperCase()] ? "done" : "")+'" data-schu="'+esc(u)+'" data-schs="'+esc(x.sector)+'">'+(done[u.toUpperCase()] ? "✓ " : "")+esc(u)+'</button>'; }).join("") + '</div>' : '<div class="hint">مفيش وحدات عليك النهارده في القطاع ده.</div>') + '</div>';
+      }).join("") : '<div class="empty">مفيش قطاعات على حسابك.</div>';
+    }).catch(function(err){ $("#schBody").innerHTML = '<div class="status err">'+esc(errMsg(err))+'</div>'; });
+  }
+  $("#schBody").addEventListener("click", function(e){
+    var b = e.target.closest("button[data-schu]"); if(!b) return;
+    $("#pSector").value = b.getAttribute("data-schs"); $("#pUnit").value = b.getAttribute("data-schu"); loadPatrol();
+    $("#pList").scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+  $("#pSchOnly").addEventListener("change", loadPatrol);
+  function loadWeek(){
+    var sec = $("#wkSector").value; if(!sec){ $("#wkBody").innerHTML = ""; return; }
+    $("#wkStatus").innerHTML = '<span class="spin"></span>';
+    run("weekSchedule", TOKEN, sec, $("#wkWeek").value).then(function(r){
+      $("#wkStatus").textContent = r.total + " وحدة عليها بنود في القطاع";
+      var cell = function(l){ return l.length ? l.map(function(u){ return '<span class="u num">'+esc(u)+'</span>'; }).join("") + ' <span class="hint">('+l.length+')</span>' : '<span class="hint">—</span>'; };
+      $("#wkBody").innerHTML = '<div class="tablewrap"><table class="wk"><thead><tr><th>اليوم</th><th>☀️ مشرف الصبح</th><th>🌙 مشرف الليل</th></tr></thead><tbody>' +
+        r.days.map(function(d){ return '<tr class="'+(d.today ? "today" : "")+'"><td><b>'+d.name+'</b><br><span class="hint num">'+d.date.slice(8,10)+'/'+d.date.slice(5,7)+'</span></td><td>'+cell(d.day)+'</td><td>'+cell(d.night)+'</td></tr>'; }).join("") + '</tbody></table></div>';
+    }).catch(function(err){ $("#wkStatus").className = "status err"; $("#wkStatus").textContent = errMsg(err); });
+  }
+  $("#wkSector").addEventListener("change", loadWeek); $("#wkWeek").addEventListener("change", loadWeek);
+
   function loadPatrol(){
     var sec = $("#pSector").value, s = $("#pStatus"), mineOnly = B.can.add && $("#pMineOnly").checked;
     if(!sec && !mineOnly){ $("#pList").innerHTML = '<div class="empty">اختار القطاع الأول لعرض عناصر المرور الخاصة بيه.</div>'; return; }
@@ -957,8 +1020,9 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
       var lockHtml = locked.length ? locked.map(function(p){
         if(p.why === "closed") return '<div class="ucard late"><div class="uh"><div><div class="u">🔒 المرور الدوري مقفول — '+bd(p.sector)+'</div><div class="m"><span>الإدارة قافلة المرور في القطاع ده دلوقتي، وهيتفتح لما تفتحه.</span></div></div></div></div>';
         return '<div class="ucard late"><div class="uh"><div><div class="u">🔒 المرور الدوري لسه مقفول — '+bd(p.sector)+'</div><div class="m"><span>اتحصر <b class="num">'+p.done+'</b> من <span class="num">'+p.total+'</span> وحدة · فاضل <b class="num">'+p.left+'</b></span><span>بيتفتح لوحده لما كل وحدات القطاع تتحصر</span></div></div>'+(B.can.add ? '<div class="btns"><button class="sm" type="button" data-golft="'+esc(p.sector)+'">الوحدات اللي فاضلة</button></div>' : '')+'</div></div>'; }).join("") : "";
+      if(SCH && !$("#schCard").hidden && $("#pSchOnly").checked && !$("#pUnit").value.trim()){ var ss = schSet(); list = list.filter(function(e){ return ss[e.sector + "|" + String(e.unit).toUpperCase()]; }); }
       var groups = groupByUnit(list);
-      s.textContent = list.length + " عنصر معتمد في " + groups.length + " وحدة";
+      s.textContent = list.length + " عنصر معتمد في " + groups.length + " وحدة" + (SCH && !$("#schCard").hidden && $("#pSchOnly").checked && !$("#pUnit").value.trim() ? " (وحدات جدولك النهارده)" : "");
       if(!list.length && locked.length){ s.textContent = ""; $("#pList").innerHTML = lockHtml; return; }
       $("#pList").innerHTML = list.length ? groups.map(function(g){
         var anyFlag = g.items.some(function(e){ return e.flag; }), anyLate = g.items.some(function(e){ return e.overdue; });
@@ -991,7 +1055,7 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
       runEach("patrol", ids, "موجود").then(function(){
         toast("اتسجل المرور على " + ids.length + " بنود ✓");
         var uc = all.closest(".ucard"); ids.forEach(function(id){ var bb = uc.querySelector('button[data-p][data-id="'+id+'"]'); if(bb){ var c = bb.closest(".pcard"); c.classList.remove("late"); c.querySelector(".btns").innerHTML = '<span class="pill p-green">✓ موجود</span>'; } });
-        all.closest(".btns").innerHTML = '<span class="pill p-green">✓ اتسجل المرور</span>'; loadMyPatrols();
+        all.closest(".btns").innerHTML = '<span class="pill p-green">✓ اتسجل المرور</span>'; loadMyPatrols(); if(!$("#schCard").hidden) loadSchedule();
       })
         .catch(function(err){ toast(errMsg(err)); loadPatrol(); });
       return;
@@ -1001,7 +1065,7 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
     if(st !== "موجود" && armed !== b){ armed = b; b.textContent = "اضغط تاني للتأكيد"; setTimeout(function(){ if(armed === b){ armed = null; b.textContent = st; } }, 4000); return; }
     armed = null;
     b.closest(".btns").querySelectorAll("button").forEach(function(x){ x.disabled = true; });
-    run("patrol", TOKEN, b.getAttribute("data-id"), st).then(function(){
+    run("patrol", TOKEN, b.getAttribute("data-id"), st).then(function(){ if(!$("#schCard").hidden) loadSchedule();
       toast(st === "موجود" ? "اتسجل المرور ✓" : "اتسجل البلاغ: " + st + ". اتبعت تنبيه للمكتب الرئيسي.");
       var card = b.closest(".pcard"), t = new Date(), hhmm = ("0" + t.getHours()).slice(-2) + ":" + ("0" + t.getMinutes()).slice(-2);
       card.classList.remove("late"); card.classList.toggle("flag", st !== "موجود");
@@ -1165,7 +1229,9 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
       CF = r.items; camPics = {};
       $("#cCount").textContent = r.done + " من " + r.total;
       s.textContent = r.total ? (f.missing ? r.shown + " زيارة مستنية لقطة" : r.total + " زيارة · " + r.done + " ليها لقطة") + (r.shown > r.items.length ? " (أول " + r.items.length + ")" : "") : "";
-      $("#cList").innerHTML = CF.length ? CF.map(cctvCard).join("") : '<div class="empty">'+(f.missing ? "كل الزيارات في الفترة دي ليها لقطات ✓" : "مفيش زيارات في الفترة دي.")+'</div>';
+      var lk = r.locked || [];
+      var lockHtml = !$("#cSector").value && lk.length > 1 ? '<div class="ucard late"><div class="uh"><div><div class="u">🔒 لقطات الكاميرا مقفولة في '+lk.length+' قطاع</div><div class="m"><span>'+lk.map(function(p){ return bd(p.sector) + (p.why === "closed" ? " (مقفول من الإدارة)" : " (" + p.done + "/" + p.total + ")"); }).join("، ")+'</span><span>بتتفتح لما حصر القطاع يكتمل أو الإدارة تفتحها. اختار قطاع للتفاصيل.</span></div></div></div></div>' : lk.map(function(p){ return '<div class="ucard late"><div class="uh"><div><div class="u">🔒 لقطات الكاميرا مقفولة — '+bd(p.sector)+'</div><div class="m"><span>'+(p.why === "closed" ? "الإدارة قافلة لقطات الكاميرا في القطاع ده دلوقتي." : "بتتفتح لوحدها لما كل وحدات القطاع تتحصر — اتحصر " + p.done + " من " + p.total + " وحدة.")+'</span></div></div></div></div>'; }).join("");
+      $("#cList").innerHTML = lockHtml + (CF.length ? CF.map(cctvCard).join("") : (lockHtml && $("#cSector").value ? "" : '<div class="empty">'+(f.missing ? "كل الزيارات في الفترة دي ليها لقطات ✓" : "مفيش زيارات في الفترة دي.")+'</div>'));
     }).catch(function(err){ s.className = "status err"; s.textContent = errMsg(err); });
   }
   function cctvCard(x, i){
@@ -1223,7 +1289,7 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
   var AD = null, editUser = null, delU = false;
   function loadAdmin(){ run("adminData", TOKEN).then(function(d){ AD = d; drawAdmin(); }).catch(function(err){ toast(errMsg(err)); }); }
   function drawAdmin(){
-    $("#usersBody").innerHTML = AD.users.map(function(u){ return "<tr><td>"+esc(u.name)+"</td><td class=\"num\">"+esc(u.username)+"</td><td>"+esc(ROLE_LABEL[u.role])+"</td><td>"+(u.role === "admin" || !u.sectors.length ? "كل القطاعات" : u.sectors.map(bd).join("، "))+"</td><td>"+(u.active ? '<span class="pill p-green">شغال</span>' : '<span class="pill p-red">موقوف</span>')+"</td><td class=\"num\">"+esc(u.lastLogin || "—")+'</td><td><button class="sm" type="button" data-u="'+esc(u.username)+'">تعديل</button></td></tr>'; }).join("");
+    $("#usersBody").innerHTML = AD.users.map(function(u){ return "<tr><td>"+esc(u.name)+"</td><td class=\"num\">"+esc(u.username)+"</td><td>"+esc(ROLE_LABEL[u.role])+(u.shift ? ' <span class="chip">'+(u.shift === "night" ? "🌙 ليل" : "☀️ صبح")+'</span>' : "")+"</td><td>"+(u.role === "admin" || !u.sectors.length ? "كل القطاعات" : u.sectors.map(bd).join("، "))+"</td><td>"+(u.active ? '<span class="pill p-green">شغال</span>' : '<span class="pill p-red">موقوف</span>')+"</td><td class=\"num\">"+esc(u.lastLogin || "—")+'</td><td><button class="sm" type="button" data-u="'+esc(u.username)+'">تعديل</button></td></tr>'; }).join("");
     $("#sDays").value = AD.overdueDays;
     drawPerms(AD.perms);
     drawPatrolCtl();
@@ -1243,16 +1309,18 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
   }
   function drawPatrolCtl(){
     var modes = AD.patrolModes || {}, keys = Object.keys(modes);
-    $("#pcAll").innerHTML = '<option value="">—</option>' + keys.map(function(k){ return '<option value="'+k+'">'+esc(modes[k])+'</option>'; }).join("");
+    $("#pcAll").innerHTML = $("#pcAllC").innerHTML = '<option value="">—</option>' + keys.map(function(k){ return '<option value="'+k+'">'+esc(modes[k])+'</option>'; }).join("");
     $("#pcBody").innerHTML = (AD.patrol || []).map(function(p){
-      return '<div class="pcrow"><div><b>'+bd(p.sector)+'</b><div class="hint">'+(p.total ? 'اتحصر <span class="num">'+fmt(p.done)+'</span> من <span class="num">'+fmt(p.total)+'</span> وحدة' : 'مفيش قايمة وحدات')+(p.complete ? ' ✅' : '')+'</div></div><select data-pc="'+esc(p.sector)+'">' + keys.map(function(k){ return '<option value="'+k+'"'+(p.mode === k ? " selected" : "")+'>'+esc(modes[k])+'</option>'; }).join("") + '</select></div>';
+      return '<div class="pcrow"><div><b>'+bd(p.sector)+'</b><div class="hint">'+(p.total ? 'اتحصر <span class="num">'+fmt(p.done)+'</span> من <span class="num">'+fmt(p.total)+'</span> وحدة' : 'مفيش قايمة وحدات')+(p.complete ? ' ✅' : '')+'</div></div><div class="pcsel"><label>المرور<select data-pc="'+esc(p.sector)+'">' + keys.map(function(k){ return '<option value="'+k+'"'+(p.mode === k ? " selected" : "")+'>'+esc(modes[k])+'</option>'; }).join("") + '</select></label><label>الكاميرا<select data-pcc="'+esc(p.sector)+'">' + keys.map(function(k){ return '<option value="'+k+'"'+(p.cctv === k ? " selected" : "")+'>'+esc(modes[k])+'</option>'; }).join("") + '</select></label></div></div>';
     }).join("");
   }
   $("#pcAll").addEventListener("change", function(){ var v = this.value; if(!v) return; $$("#pcBody select[data-pc]").forEach(function(x){ x.value = v; }); this.value = ""; toast("اتغيّرت كلها. دوس «حفظ» علشان تتطبّق."); });
+  $("#pcAllC").addEventListener("change", function(){ var v = this.value; if(!v) return; $$("#pcBody select[data-pcc]").forEach(function(x){ x.value = v; }); this.value = ""; toast("اتغيّرت كلها. دوس «حفظ» علشان تتطبّق."); });
   $("#pcSave").addEventListener("click", function(){
     var map = {}; $$("#pcBody select[data-pc]").forEach(function(x){ map[x.getAttribute("data-pc")] = x.value; });
     var b = $("#pcSave"); busy(b, true, "بيحفظ…");
-    run("savePatrolModes", TOKEN, map).then(function(d){ AD = d; drawAdmin(); toast("اتحفظ التحكم في المرور الدوري."); }).catch(function(err){ toast(errMsg(err)); }).then(function(){ busy(b, false, "حفظ"); });
+    var cmap = {}; $$("#pcBody select[data-pcc]").forEach(function(x){ cmap[x.getAttribute("data-pcc")] = x.value; });
+    run("savePatrolModes", TOKEN, map).then(function(){ return run("saveCctvModes", TOKEN, cmap); }).then(function(d){ AD = d; drawAdmin(); toast("اتحفظ التحكم في المرور ولقطات الكاميرا."); }).catch(function(err){ toast(errMsg(err)); }).then(function(){ busy(b, false, "حفظ"); });
   });
   function drawPerms(p){
     $("#permTable").innerHTML = "<thead><tr><th>الصلاحية</th>" + ROLE_ORDER.map(function(r){ return "<th>"+esc(ROLE_LABEL[r])+"</th>"; }).join("") + "</tr></thead><tbody>" +
@@ -1306,14 +1374,14 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
   $$("[data-v=admin] form[data-kind]").forEach(function(f){ f.addEventListener("submit", function(e){ e.preventDefault(); var inp = f.querySelector("input"), v = inp.value.trim(); if(!v) return; run("saveListValue", TOKEN, f.getAttribute("data-kind"), v, true).then(function(d){ inp.value = ""; toast("اتضاف: " + v); afterLists(d); }).catch(function(err){ toast(errMsg(err)); }); }); });
   $("#settingsForm").addEventListener("submit", function(e){ e.preventDefault(); run("saveOverdueDays", TOKEN, $("#sDays").value).then(function(d){ AD = d; drawAdmin(); B.overdueDays = d.overdueDays; toast("اتحفظ: " + d.overdueDays + " أيام."); loadAlerts(); }).catch(function(err){ toast(errMsg(err)); }); });
   $("#uRole").innerHTML = Object.keys(ROLE_LABEL).map(function(k){ return '<option value="'+k+'">'+esc(ROLE_LABEL[k])+'</option>'; }).join("");
-  function roleRows(){ var r = $("#uRole").value; $("#uCompanyRow").hidden = true; $("#uEmailRow").hidden = r !== "admin" && r !== "general_supervisor"; $("#uSecRow").hidden = r === "admin"; $("#uCompanyHint").hidden = true; }
+  function roleRows(){ var r = $("#uRole").value; $("#uCompanyRow").hidden = true; $("#uEmailRow").hidden = r !== "admin" && r !== "general_supervisor"; $("#uSecRow").hidden = r === "admin"; $("#uShiftRow").hidden = r !== "sec_sup"; $("#uCompanyHint").hidden = true; }
   $("#uRole").addEventListener("change", roleRows);
   function openUser(u){
     editUser = u || null; delU = false;
     $("#userDlgTitle").textContent = u ? "تعديل: " + u.name : "مستخدم جديد";
     $("#uName").value = u ? u.name : ""; $("#uUser").value = u ? u.username : ""; $("#uUser").readOnly = !!u;
     $("#uRole").value = u ? u.role : "sec_sup"; options($("#uCompany"), AD.companies, "اختار الشركة", u ? u.company : "");
-    $("#uEmail").value = u ? (u.email || "") : "";
+    $("#uEmail").value = u ? (u.email || "") : ""; $("#uShift").value = u ? (u.shift || "") : "";
     drawSecs(u ? u.sectors : []);
     $("#uPass").value = ""; $("#uPass").placeholder = u ? "سيبها فاضية لو مش هتغيّرها" : "٦ حروف أو أرقام على الأقل"; $("#uPassLbl").textContent = u ? "كلمة سر جديدة (اختياري)" : "كلمة السر";
     $("#uActive").checked = u ? u.active : true; $("#uActiveRow").hidden = !u;
@@ -1325,7 +1393,7 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
   $("#userForm").addEventListener("submit", function(e){
     if(e.submitter && e.submitter.value === "cancel") return; e.preventDefault();
     var role = $("#uRole").value;
-    var d = { isNew: !editUser, username: $("#uUser").value.trim().toLowerCase(), name: $("#uName").value.trim(), role: role, company: "", email: (role === "admin" || role === "general_supervisor") ? $("#uEmail").value.trim() : "", password: $("#uPass").value, active: editUser ? $("#uActive").checked : true, sectors: role === "admin" ? [] : pickedSecs() };
+    var d = { isNew: !editUser, username: $("#uUser").value.trim().toLowerCase(), name: $("#uName").value.trim(), role: role, company: "", email: (role === "admin" || role === "general_supervisor") ? $("#uEmail").value.trim() : "", password: $("#uPass").value, active: editUser ? $("#uActive").checked : true, sectors: role === "admin" ? [] : pickedSecs(), shift: role === "sec_sup" ? $("#uShift").value : "" };
     if(role !== "admin" && !$("#uAllSec").checked && !d.sectors.length){ $("#uMsg").textContent = "علّم على قطاع واحد على الأقل، أو اختار «كل القطاعات»."; return; }
     var b = $("#uSave"); busy(b, true, "بيحفظ…"); $("#uMsg").textContent = "";
     run("saveUser", TOKEN, d).then(function(res){ AD = res; drawAdmin(); $("#userDlg").close(); toast(editUser ? "اتحفظ التعديل." : "اتعمل المستخدم " + d.username + ". ابعتله اسم المستخدم وكلمة السر."); })

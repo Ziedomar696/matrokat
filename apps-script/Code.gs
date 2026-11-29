@@ -28,7 +28,10 @@ const EC = {}; E_HEADERS.forEach(function (h, i) { EC[h] = i; });
 const P_HEADERS = ['رقم القيد', 'الوحدة', 'القطاع', 'الصنف', 'التاريخ', 'بواسطة', 'الحساب', 'الدور', 'الشركة', 'الحالة'];
 const A_HEADERS = ['التاريخ', 'مشرف أمن إعمار', 'الحساب', 'القطاع', 'الوحدة', 'التقييم', 'ملاحظات'];
 const L_HEADERS = ['التاريخ', 'الحساب', 'رقم القيد', 'الحقل', 'من', 'إلى'];
-const U_HEADERS = ['اسم المستخدم', 'الاسم', 'الدور', 'الشركة', 'نشط', 'آخر دخول', 'تاريخ الإنشاء', 'الإيميل', 'salt', 'hash', 'ver', 'القطاعات'];
+const U_HEADERS = ['اسم المستخدم', 'الاسم', 'الدور', 'الشركة', 'نشط', 'آخر دخول', 'تاريخ الإنشاء', 'الإيميل', 'salt', 'hash', 'ver', 'القطاعات', 'الوردية'];
+// ورديات مشرفين الأمن: الصبح من ٧ الصبح لـ ٧ بالليل، والليل من ٧ بالليل لـ ٧ الصبح
+const SHIFTS = { day: 'صبح', night: 'ليل' };
+const SHIFT_START = { day: 7, night: 19 };
 const LIST_HEADERS = ['القائمة', 'القيمة', 'نشط', 'صورة (Drive ID)', 'مصغّرة', 'الشركة'];
 const V_HEADERS = ['المفتاح', 'اليوم', 'الوحدة', 'القطاع', 'الشخص', 'حساب الشخص', 'الدور', 'لقطة الكاميرا (Drive ID)', 'رفعها', 'تاريخ الرفع', 'ملاحظات'];
 
@@ -235,7 +238,8 @@ function usersRaw_() {
     out.push({ row: i + 2, username: String(r[0]).trim().toLowerCase(), name: String(r[1]), role: roleKey_(r[2]), company: String(r[3] || ''),
       active: String(r[4]).trim() !== 'لا', lastLogin: String(r[5] || ''), created: String(r[6] || ''), email: String(r[7] || '').trim(),
       salt: String(r[8]), hash: String(r[9]), ver: Number(r[10]) || 1,
-      sectors: String(r[11] || '').split(/\s*،\s*/).map(function (x) { return x.trim(); }).filter(String) });
+      sectors: String(r[11] || '').split(/\s*،\s*/).map(function (x) { return x.trim(); }).filter(String),
+      shift: String(r[12] || '').trim() === SHIFTS.night ? 'night' : String(r[12] || '').trim() === SHIFTS.day ? 'day' : '' });
   });
   // الأدوار القديمة: نكتب الاسم الجديد في الشيت مرة واحدة.
   fix.forEach(function (f) { try { sh.getRange(f[0], 3).setValue(f[1]); } catch (e) {} });
@@ -254,7 +258,7 @@ function roleKey_(v) {
 }
 function publicUser_(u) {
   return { username: u.username, name: u.name, role: u.role, roleLabel: ROLES[u.role], company: u.company, active: u.active,
-    lastLogin: u.lastLogin, created: u.created, email: u.email, sectors: u.role === 'admin' ? [] : (u.sectors || []) };
+    lastLogin: u.lastLogin, created: u.created, email: u.email, sectors: u.role === 'admin' ? [] : (u.sectors || []), shift: u.shift || '' };
 }
 
 function hash_(salt, pw) {
@@ -614,7 +618,7 @@ function adminData(token) {
   return { users: users_().map(publicUser_), roles: ROLES, lists: l.all.map(function (x) { const o = Object.assign({}, x); delete o.row; return o; }),
     companies: l.companies, sectorCompany: l.sectorCompany, sectors: l.all.filter(function (x) { return x.kind === 'sector'; }).map(function (x) { return x.value; }),
     overdueDays: overdueDays_(), perms: perms_(), permLabels: PERMS,
-    patrol: l.sectors.map(function (s) { return Object.assign({ mode: patrolMode_(s) }, sectorProgress_(s)); }), patrolModes: PATROL_MODES,
+    patrol: l.sectors.map(function (s) { return Object.assign({ mode: patrolMode_(s), cctv: cctvMode_(s) }, sectorProgress_(s)); }), patrolModes: PATROL_MODES, shifts: SHIFTS,
     itemUsage: itemUsage_() };
 }
 
@@ -670,7 +674,8 @@ function writeUser_(d, isNew) {
   if (existing && existing.active && !active) ver++;
   if (existing && existing.role !== role) ver++;
   const row = [username, name, ROLES[role], company, active ? 'نعم' : 'لا', existing ? existing.lastLogin : '', existing ? existing.created : stamp_(new Date()),
-    d.email === undefined && existing ? existing.email : email, salt, hash, String(ver), sectors.join(' ، ')];
+    d.email === undefined && existing ? existing.email : email, salt, hash, String(ver), sectors.join(' ، '),
+    SHIFTS[d.shift === undefined && existing ? existing.shift : d.shift] || ''];
   const sh = usersSheet_();
   if (existing) sh.getRange(existing.row, 1, 1, row.length).setValues([row]); else sh.appendRow(row);
   dropCache_('users');
@@ -941,6 +946,113 @@ function savePatrolModes(token, map) {
     forget_('pmodes');
   } finally { lock.releaseLock(); }
   return adminData(token);
+}
+
+// ---------------------------------------------------------------- لقطات الكاميرا: نفس التحكم بتاع المرور لكل قطاع
+const CCTV_KEY = 'لقطات الكاميرا حسب القطاع';
+function cctvModes_() { return memo_('cmodes', function () {
+  let m = {};
+  values_(settingsSheet_(), 2).forEach(function (r) { if (String(r[0]).trim() === CCTV_KEY) { try { m = JSON.parse(String(r[1])) || {}; } catch (e) {} } });
+  return m;
+}); }
+function cctvMode_(sector) { const m = cctvModes_()[sector]; return PATROL_MODES[m] ? m : 'auto'; }
+/** لقطات الكاميرا في القطاع: تلقائي = بعد اكتمال الحصر · مفتوح · مقفول (الإدارة دايمًا مفتوح). */
+function cctvState_(u, sector) {
+  const mode = cctvMode_(sector), p = sectorProgress_(sector);
+  let open, why = '';
+  if (u.role === 'admin') open = true;
+  else if (mode === 'closed') { open = false; why = 'closed'; }
+  else if (mode === 'open') open = true;
+  else { open = p.complete; if (!open) why = 'progress'; }
+  return Object.assign({ open: open, mode: mode, why: why }, p);
+}
+function saveCctvModes(token, map) {
+  auth_(token, ['admin']);
+  const out = {};
+  Object.keys(map || {}).forEach(function (k) { if (PATROL_MODES[map[k]] && map[k] !== 'auto') out[k] = map[k]; });
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try {
+    const sh = settingsSheet_();
+    let r = -1;
+    values_(sh, 1).forEach(function (x, i) { if (String(x[0]).trim() === CCTV_KEY) r = i + 2; });
+    if (r > 0) sh.getRange(r, 2).setValue(JSON.stringify(out)); else sh.appendRow([CCTV_KEY, JSON.stringify(out)]);
+    forget_('cmodes');
+  } finally { lock.releaseLock(); }
+  return adminData(token);
+}
+
+// ---------------------------------------------------------------- جدول مرور المشرفين
+// وحدات القطاع اللي عليها بنود بتتقسم على ٧ أيام (الأسبوع من السبت). كل وردية (صبح / ليل) بتلف على كل الوحدات
+// في الأسبوع، والليل بيبقى متأخر ٣ أيام عن الصبح فمحدش يمر على نفس الوحدة في نفس اليوم. الترتيب بيتغيّر كل أسبوع.
+const WEEK_DAYS = ['السبت', 'الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة'];
+function hash32_(str) { let h = 2166136261; for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
+function seededShuffle_(arr, seed) {
+  const a = arr.slice(); let x = seed || 1;
+  const rnd = function () { x = (x + 0x6D2B79F5) | 0; let t = Math.imul(x ^ (x >>> 15), 1 | x); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); const t = a[i]; a[i] = a[j]; a[j] = t; }
+  return a;
+}
+/** التاريخ (yyyy-MM-dd) → رقم اليوم في الأسبوع (السبت = 0) ورقم الأسبوع. */
+function weekPos_(day) {
+  const d = new Date(String(day).slice(0, 10) + 'T12:00:00Z');
+  const sat0 = Date.UTC(2026, 0, 3);                       // ٣ يناير ٢٠٢٦ كان سبت
+  const n = Math.floor((d.getTime() - Date.UTC(2026, 0, 3, 12)) / 864e5) ;
+  return { week: Math.floor(n / 7), dow: ((n % 7) + 7) % 7, sat: sat0 };
+}
+/** الوحدات اللي عليها بنود في القطاع (اللي المرور بيتعمل عليها). */
+function patrolUnits_(sector) {
+  const seen = {}, out = [];
+  entries_().forEach(function (e) {
+    if (e.sector !== sector || e.hoStatus !== HO.done) return;
+    const k = String(e.unit).toUpperCase(); if (seen[k]) return; seen[k] = 1; out.push(e.unit);
+  });
+  return out.sort();
+}
+/** جدول الأسبوع اللي فيه اليوم ده للقطاع: [{dow, day:[...], night:[...]}] */
+function weekPlan_(sector, day) {
+  const wp = weekPos_(day), units = seededShuffle_(patrolUnits_(sector), hash32_(sector + '|' + wp.week));
+  const chunks = [[], [], [], [], [], [], []];
+  units.forEach(function (u, i) { chunks[i % 7].push(u); });
+  return chunks.map(function (c, d) { return { dow: d, day: chunks[d].slice().sort(), night: chunks[(d + 3) % 7].slice().sort() }; });
+}
+/** الوردية الحالية ويوم الجدول بتاعها (الليل بعد نص الليل تابع لليوم اللي قبله). */
+function currentShift_(u) {
+  const now = new Date(), h = Number(Utilities.formatDate(now, TZ, 'H'));
+  const byClock = h >= SHIFT_START.day && h < SHIFT_START.night ? 'day' : 'night';
+  const shift = u.shift || byClock;
+  let day = dayKey_(now);
+  if (shift === 'night' && h < SHIFT_START.day) day = dayKey_(new Date(now.getTime() - 864e5));
+  const start = day + ' ' + pad_(SHIFT_START[shift]) + ':00';
+  return { shift: shift, day: day, start: start, fromUser: !!u.shift };
+}
+/** جدول المرور بتاع المشرف دلوقتي: الوحدات المطلوبة في ورديته في كل قطاع، واللي اتعمل منها. */
+function mySchedule(token) {
+  const u = auth_(token, 'patrol');
+  const cs = currentShift_(u), dow = weekPos_(cs.day).dow;
+  const secs = lists_().sectors.filter(function (s) { return inScope_(u, s) && (u.role === 'admin' || scope_(u)); });
+  const lastCheck = {};
+  entries_().forEach(function (e) {
+    const k = e.sector + '|' + String(e.unit).toUpperCase();
+    if (!(k in lastCheck) || String(e.lastCheck || '') < lastCheck[k]) lastCheck[k] = String(e.lastCheck || '');
+  });
+  return { shift: cs.shift, shiftLabel: SHIFTS[cs.shift], fromUser: cs.fromUser, day: cs.day, dayName: WEEK_DAYS[dow], start: cs.start,
+    sectors: secs.map(function (s) {
+      const units = weekPlan_(s, cs.day)[dow][cs.shift];
+      const done = units.filter(function (x) { return (lastCheck[s + '|' + x.toUpperCase()] || '') >= cs.start; });
+      return { sector: s, open: patrolState_(u, s).open, units: units, done: done };
+    }) };
+}
+/** جدول الأسبوع كامل لقطاع (للإدارة والمتابعة). week: 0 = الأسبوع ده، 1 = الجاي، -1 = اللي فات */
+function weekSchedule(token, sector, week) {
+  const u = auth_(token, ['admin', 'dash', 'units']);
+  mustScope_(u, sector);
+  const today = dayKey_(new Date()), wp = weekPos_(today);
+  const satMs = Date.UTC(2026, 0, 3, 12) + ((wp.week + (Number(week) || 0)) * 7) * 864e5;
+  const plan = weekPlan_(sector, new Date(satMs).toISOString().slice(0, 10));
+  return { sector: sector, total: patrolUnits_(sector).length, days: plan.map(function (p, i) {
+    const dt = new Date(satMs + i * 864e5).toISOString().slice(0, 10);
+    return { date: dt, name: WEEK_DAYS[i], today: dt === today, day: p.day, night: p.night };
+  }) };
 }
 /** الوحدة اتحصرت ومفيهاش متروكات (أو شيل العلامة). */
 function markEmpty(token, sector, unit, on) {
@@ -1311,13 +1423,15 @@ function cctvFeed(token, f) {
   const since = dayKey_(new Date(Date.now() - (days - 1) * 864e5));
   const unit = String(f.unit || '').trim().toUpperCase(), sector = String(f.sector || ''), missing = !!f.missing;
   const cams = camMap_();
+  const st = {}; lists_().sectors.forEach(function (s) { if (inScope_(u, s)) st[s] = cctvState_(u, s); });
   const out = visits_(since).filter(function (v) {
-    return inScope_(u, v.sector) && (!sector || v.sector === sector) && (!unit || v.unit.indexOf(unit) >= 0);
+    return inScope_(u, v.sector) && (!st[v.sector] || st[v.sector].open) && (!sector || v.sector === sector) && (!unit || v.unit.indexOf(unit) >= 0);
   }).map(function (v) { return withCam_(v, v.day, v.unit, v.user, cams); });
   out.sort(function (a, b) { return a.last < b.last ? 1 : a.last > b.last ? -1 : 0; });
   const done = out.filter(function (x) { return x.hasCam; }).length;
   const list = missing ? out.filter(function (x) { return !x.hasCam; }) : out;
-  return { total: out.length, done: done, shown: list.length, items: list.slice(0, 200) };
+  const locked = Object.keys(st).map(function (k) { return st[k]; }).filter(function (x) { return !x.open && (!sector || x.sector === sector); });
+  return { total: out.length, done: done, shown: list.length, items: list.slice(0, 200), locked: locked };
 }
 
 function saveCctv(token, key, photo, note) {
@@ -1326,6 +1440,8 @@ function saveCctv(token, key, photo, note) {
   const v = visits_(String(key || '').slice(0, 10)).filter(function (x) { return x.key === key; })[0];
   if (!v) throw new Error('الزيارة دي مش موجودة. حدّث الصفحة.');
   mustScope_(u, v.sector);
+  const cst = cctvState_(u, v.sector);
+  if (!cst.open) throw new Error(cst.why === 'closed' ? 'الإدارة قافلة لقطات الكاميرا في القطاع ده دلوقتي.' : 'لقطات الكاميرا في القطاع ده هتتفتح بعد ما كل وحداته تتحصر.');
   const lock = LockService.getScriptLock(); lock.waitLock(30000);
   try {
     const old = camMap_()[key];
