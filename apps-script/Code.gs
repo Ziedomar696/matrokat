@@ -8,6 +8,8 @@
 const SETUP_CODE = 'Marassi2026';
 
 const TZ = 'Africa/Cairo';
+// أقصى وقت يستنى فيه الطلب لحد ما اللي قبله يخلص (لو مشرفين كتير بيسجّلوا في نفس اللحظة)
+const LOCK_WAIT = 45000;
 const TOKEN_DAYS = 30;
 
 const ENTRIES_SHEET = 'القيود';
@@ -703,7 +705,7 @@ function renameItem(token, from, to) {
   from = clean_(from); to = clean_(to);
   if (!to) throw new Error('اكتب الاسم الجديد.');
   if (from === to) return adminData(token);
-  const lock = LockService.getScriptLock(); lock.waitLock(30000);
+  const lock = LockService.getScriptLock(); lock.waitLock(LOCK_WAIT);
   try {
     const all = lists_().all, hit = all.filter(function (x) { return x.kind === 'item' && x.value === from; })[0];
     if (!hit) throw new Error('الصنف ده مش موجود.');
@@ -727,7 +729,7 @@ function renameItem(token, from, to) {
 function deleteItem(token, value) {
   const u = auth_(token, ['admin']);
   value = clean_(value);
-  const lock = LockService.getScriptLock(); lock.waitLock(30000);
+  const lock = LockService.getScriptLock(); lock.waitLock(LOCK_WAIT);
   try {
     const hit = lists_().all.filter(function (x) { return x.kind === 'item' && x.value === value; })[0];
     if (!hit) throw new Error('الصنف ده مش موجود.');
@@ -888,7 +890,7 @@ function addEntry(token, d) {
   if (l.items.indexOf(item) < 0) throw new Error('اختار الصنف.');
   if (!(qty >= 1 && qty <= 9999)) throw new Error('اكتب الكمية (رقم من ١ أو أكتر).');
   mustUnit_(unit, sector);
-  const lock = LockService.getScriptLock(); lock.waitLock(30000);
+  const lock = LockService.getScriptLock(); lock.waitLock(LOCK_WAIT);
   try {
     const id = nextId_();
     const now = stamp_(new Date());
@@ -1123,7 +1125,7 @@ function markEmpty(token, sector, unit, on) {
   sector = clean_(sector); mustScope_(u, sector);
   unit = canonUnit_(sector, unit) || clean_(unit);
   mustUnit_(unit, sector);
-  const lock = LockService.getScriptLock(); lock.waitLock(30000);
+  const lock = LockService.getScriptLock(); lock.waitLock(LOCK_WAIT);
   try {
     forget_('empty');
     const hit = emptyUnits_().filter(function (x) { return x.sector === sector && x.unit.toUpperCase() === unit.toUpperCase(); });
@@ -1147,7 +1149,7 @@ function reviewList(token) {
 /** اعتماد المشرف = المطابقة النهائية (زي النموذج التجريبي). */
 function review(token, id, approve) {
   const u = auth_(token, 'review');
-  const lock = LockService.getScriptLock(); lock.waitLock(30000);
+  const lock = LockService.getScriptLock(); lock.waitLock(LOCK_WAIT);
   try {
     const e = entry_(id);
     if (!e) throw new Error('القيد ده مش موجود.');
@@ -1182,14 +1184,17 @@ function patrol(token, id, status) {
   const u = auth_(token, 'patrol');
   if (FIELD.indexOf(status) < 0) throw new Error('حالة غير صحيحة.');
   let e;
-  const lock = LockService.getScriptLock(); lock.waitLock(30000);
+  // الفحوصات التقيلة (حالة المرور في القطاع) برّه القفل، علشان القفل ما يتمسكش وقت طويل وباقي المشرفين يستنوا
+  const pre = entry_(id);
+  if (!pre) throw new Error('القيد ده مش موجود.');
+  mustScope_(u, pre.sector);
+  const ps = patrolState_(u, pre.sector);
+  if (!ps.open) throw new Error(ps.why === 'closed' ? 'الإدارة قافلة المرور الدوري في القطاع ده دلوقتي.' : 'المرور الدوري في القطاع ده هيتفتح بعد ما كل وحداته تتحصر.');
+  const lock = LockService.getScriptLock(); lock.waitLock(LOCK_WAIT);
   try {
     e = entry_(id);
     if (!e) throw new Error('القيد ده مش موجود.');
-    mustScope_(u, e.sector);
     if (e.hoStatus !== HO.done) throw new Error('القيد ده لسه ما اتعتمدش.');
-    const ps = patrolState_(u, e.sector);
-    if (!ps.open) throw new Error(ps.why === 'closed' ? 'الإدارة قافلة المرور الدوري في القطاع ده دلوقتي.' : 'المرور الدوري في القطاع ده هيتفتح بعد ما كل وحداته تتحصر.');
     const now = stamp_(new Date());
     patrolsSheet_().appendRow([e.id, e.unit, e.sector, e.item, "'" + now, u.name, u.username, ROLES[u.role], u.company || '', status]);
     const sh = entriesSheet_();
@@ -1352,7 +1357,7 @@ function updateEntry(token, id, d) {
   forget_('entries');
   const u = auth_(token);
   const l = lists_();
-  const lock = LockService.getScriptLock(); lock.waitLock(30000);
+  const lock = LockService.getScriptLock(); lock.waitLock(LOCK_WAIT);
   try {
     const e = entry_(id);
     if (!e) throw new Error('القيد ده مش موجود.');
@@ -1393,7 +1398,7 @@ function updateEntry(token, id, d) {
 function deleteEntry(token, id) {
   forget_('entries');
   const u = auth_(token);
-  const lock = LockService.getScriptLock(); lock.waitLock(30000);
+  const lock = LockService.getScriptLock(); lock.waitLock(LOCK_WAIT);
   try {
     const e = entry_(id);
     if (!e) throw new Error('القيد ده مش موجود.');
@@ -1510,11 +1515,12 @@ function saveCctv(token, key, photo, note) {
   mustScope_(u, v.sector);
   const cst = cctvState_(u, v.sector);
   if (!cst.open) throw new Error(cst.why === 'closed' ? 'الإدارة قافلة لقطات الكاميرا في القطاع ده دلوقتي.' : 'لقطات الكاميرا في القطاع ده هتتفتح بعد ما كل وحداته تتحصر.');
-  const lock = LockService.getScriptLock(); lock.waitLock(30000);
+  // رفع الصورة للدرايف بياخد وقت، فبيحصل برّه القفل
+  const id = savePhoto_(photo, 'CCTV_FOLDER', CCTV_FOLDER_NAME, v.day + '_' + v.unit + '_' + v.user);
+  if (!id) throw new Error('الصورة مش مقروءة. جرّب صورة تانية.');
+  const lock = LockService.getScriptLock(); lock.waitLock(LOCK_WAIT);
   try {
     const old = camMap_()[key];
-    const id = savePhoto_(photo, 'CCTV_FOLDER', CCTV_FOLDER_NAME, v.day + '_' + v.unit + '_' + v.user);
-    if (!id) throw new Error('الصورة مش مقروءة. جرّب صورة تانية.');
     const row = [key, v.day, v.unit, v.sector, v.by, v.user, v.role, id, u.name + ' (' + ROLES[u.role] + ')', "'" + stamp_(new Date()), clean_(note, 300)];
     const sh = visitsSheet_();
     if (old) sh.getRange(old.row, 1, 1, row.length).setValues([row]); else sh.appendRow(row);

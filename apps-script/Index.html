@@ -559,13 +559,14 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
   // ---------- server (retries when Google is busy) ----------
   function run(fn){
     var args = Array.prototype.slice.call(arguments, 1);
-    var busy = /Lock timeout|too many simultaneous|invoked too many times|Service Spreadsheets timed out|try again later/i;
+    // «مشغول»: قفل الكتابة أو ضغط على جوجل (بالإنجليزي أو بالعربي حسب لغة الموبايل) → نعيد المحاولة لوحدنا
+    var busy = /Lock timeout|too many simultaneous|invoked too many times|Service Spreadsheets timed out|try again later|timed out|مهلة|التأمين|عملية أخرى|مرات كثيرة|حاول مرة أخرى لاحقًا/i;
     function attempt(n){
       return new Promise(function(res, rej){
         var r = google.script.run.withSuccessHandler(res).withFailureHandler(function(e){
           var m = (e && e.message) || String(e || "");
-          if(n < 3 && busy.test(m)) setTimeout(function(){ attempt(n + 1).then(res, rej); }, 1200 * n + Math.random() * 1500);
-          else rej(e);
+          if(n < 5 && busy.test(m)) setTimeout(function(){ attempt(n + 1).then(res, rej); }, 1500 * n + Math.random() * 2000);
+          else rej(busy.test(m) ? new Error("البرنامج مشغول دلوقتي علشان فيه تسجيلات كتير في نفس الوقت. استنى ثواني ودوس تاني — البيانات اللي كتبتها لسه موجودة.") : e);
         });
         r[fn].apply(r, args);
       });
