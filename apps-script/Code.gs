@@ -1549,6 +1549,49 @@ function exportEntries(token, f) {
       e.flag || 'سليم', e.lastCheck, e.lastCheckBy, e.hasPhoto ? 'نعم' : 'لا', e.notes, cams[visitKey_(e.guardDate, e.unit, e.guardUser)] ? 'نعم' : 'لا'];
   }));
 }
+/**
+ * تصدير كامل لقطاع أو لوحدة: كل البنود بكل تفاصيلها، وتحتها سجل المرور الكامل على البنود دي.
+ * f = { sector, unit } — لازم واحد منهم على الأقل.
+ */
+function exportFull(token, f) {
+  const u = auth_(token, 'export');
+  f = f || {};
+  const sector = String(f.sector || '').trim();
+  const norm = function (x) { return String(x || '').trim().toUpperCase().replace(/\s+/g, ''); };
+  const unit = norm(f.unit);
+  if (!sector && !unit) throw new Error('اختار القطاع أو الوحدة الأول.');
+  if (sector) mustScope_(u, sector);
+  const fits = function (sec, un) { return inScope_(u, sec) && (!sector || sec === sector) && (!unit || norm(un) === unit); };
+  const list = scopedEntries_(u).filter(function (e) { return fits(e.sector, e.unit); })
+    .sort(function (a, b) { return a.sector === b.sector ? (norm(a.unit) === norm(b.unit) ? (a.id < b.id ? -1 : 1) : (norm(a.unit) < norm(b.unit) ? -1 : 1)) : (a.sector < b.sector ? -1 : 1); });
+  if (!list.length) throw new Error('مفيش بنود مسجّلة ' + (unit ? 'للوحدة دي' : 'في القطاع ده') + '.');
+  const cams = camMap_(), ids = {};
+  list.forEach(function (e) { ids[e.id] = 1; });
+  const units = {}; let qty = 0, flags = 0;
+  list.forEach(function (e) { units[e.sector + '|' + norm(e.unit)] = 1; qty += Number(e.qty) || 0; if (e.flag) flags++; });
+  const title = unit ? 'وحدة ' + list[0].unit + ' — ' + list[0].sector : 'قطاع ' + sector;
+  const out = [
+    ['تقرير متابعة المتروكات — ' + title], ['تاريخ التصدير', stamp_(new Date()), 'بواسطة', u.name],
+    ['عدد الوحدات', Object.keys(units).length, 'عدد البنود', list.length, 'إجمالي القطع', qty, 'بلاغات مفقود / تالف', flags], [],
+    ['البنود'],
+    ['رقم القيد', 'رقم الوحدة', 'القطاع', 'الصنف', 'الكمية', 'سجّله', 'تاريخ الحصر', 'الحالة الميدانية', 'آخر مرور', 'آخر مرور بواسطة',
+      'عدد مرات المرور', 'له صورة', 'لقطة كاميرا لزيارة التسجيل', 'ملاحظات', 'آخر تعديل']
+  ];
+  const checks = values_(patrolsSheet_(), P_HEADERS.length).filter(function (r) { return ids[String(r[0])]; });
+  const nChecks = {};
+  checks.forEach(function (r) { nChecks[r[0]] = (nChecks[r[0]] || 0) + 1; });
+  list.forEach(function (e) {
+    out.push([e.id, e.unit, e.sector, e.item, e.qty, e.guardName, e.guardDate, e.flag || 'سليم', e.lastCheck, e.lastCheckBy,
+      nChecks[e.id] || 0, e.hasPhoto ? 'نعم' : 'لا', cams[visitKey_(e.guardDate, e.unit, e.guardUser)] ? 'نعم' : 'لا', e.notes, e.edited]);
+  });
+  out.push([], ['سجل المرور الدوري'], ['التاريخ', 'رقم القيد', 'الوحدة', 'القطاع', 'الصنف', 'الحالة', 'بواسطة', 'الدور', 'الشركة', 'لقطة كاميرا للزيارة']);
+  checks.reverse().forEach(function (r) {
+    out.push([r[4], r[0], r[1], r[2], r[3], r[9], r[5], r[7], r[8], cams[visitKey_(r[4], r[1], r[6])] ? 'نعم' : 'لا']);
+  });
+  if (!checks.length) out.push(['لسه مفيش مرور على البنود دي.']);
+  return { name: 'متروكات_' + (unit ? list[0].unit : sector).replace(/[^\w؀-ۿ-]+/g, '_') + '_' + dayKey_(new Date()), rows: out };
+}
+
 function exportPatrols(token) {
   const u = auth_(token, 'export');
   const cams = camMap_();
