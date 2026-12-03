@@ -359,7 +359,7 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
       <label class="f">القطاع<select id="uSector"></select></label>
       <label class="f">عرض<select id="uStatus"><option value="">كل الوحدات</option><option value="flagged">فيها بلاغ مفقود / تالف</option><option value="overdue">متأخر عليها مرور</option></select></label>
     </div>
-    <div class="actions"><button class="sm" id="csvUnits" type="button" hidden>⭳ تحميل Excel (CSV)</button><button class="sm ghost" id="copyUnits" type="button" hidden>نسخ الجدول</button></div>
+    <div class="actions"><button class="sm" id="csvUnits" type="button" hidden>⭳ تحميل Excel (CSV)</button><button class="sm ghost" id="copyUnits" type="button" hidden>نسخ الجدول</button><button class="sm solid" id="fullSector" type="button" hidden>⭳ بيانات القطاع كاملة</button></div>
     <div class="kpis" id="uKpis"></div>
     <span class="status" id="uCount"></span>
     <div class="plist" id="uList"></div>
@@ -705,7 +705,7 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
     $("#auditForm").hidden = !B.can.audit; $("#pMineRow").hidden = !B.can.add;
     // مشرف الأمن: المرور الدوري على الوحدات اللي سجّلها (كل قطاعاته)
     if(B.can.add){ $("#pMineOnly").checked = true; $("#pSector").options[0].textContent = "كل قطاعاتي"; }
-    ["#csvEntries","#copyEntries","#csvPatrols","#csvAudits","#csvUnits","#copyUnits"].forEach(function(s){ $(s).hidden = !B.can.export; });
+    ["#csvEntries","#copyEntries","#csvPatrols","#csvAudits","#csvUnits","#copyUnits","#fullSector"].forEach(function(s){ $(s).hidden = !B.can.export; });
     showView(tabs[0]);
     if(B.can.dash && !(current === "dash" && dashSub === "dash")) loadAlerts();   // لوحة المتابعة نفسها بتجيب التنبيهات
   }
@@ -1136,14 +1136,24 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
     }).join("") : '<div class="empty">مفيش وحدات بالبحث ده.</div>';
   }
   function groupedItems(g){
-    return '<div class="tablewrap"><table><thead><tr><th>رقم القيد</th><th>الصنف</th><th>الكمية</th><th>آخر مرور</th><th>سجّله</th><th>الحالة</th></tr></thead><tbody>' +
+    return (B.can.export ? '<div class="actions"><button class="sm solid" type="button" data-full-unit="'+esc(g.unit)+'" data-full-sec="'+esc(g.sector)+'">⭳ بيانات الوحدة كاملة</button></div>' : "") + '<div class="tablewrap"><table><thead><tr><th>رقم القيد</th><th>الصنف</th><th>الكمية</th><th>آخر مرور</th><th>سجّله</th><th>الحالة</th></tr></thead><tbody>' +
       g.items.map(function(x){
         return '<tr class="click" data-id="'+esc(x.id)+'"><td class="num">'+esc(x.id)+'</td><td>'+esc(x.item)+(x.hasPhoto ? " 📷" : "")+(x.notes ? '<div class="hint">'+esc(x.notes)+'</div>' : "")+'</td><td class="num">'+x.qty+'</td>' +
           '<td>'+(x.lastCheck ? '<span class="num">'+esc(x.lastCheck)+'</span> — '+esc(x.lastCheckBy) : "—")+(x.overdue ? ' <span class="pill p-amber">متأخر</span>' : "")+'</td><td>'+esc(x.guardName)+' · <span class="num">'+esc(String(x.guardDate).slice(0, 10))+'</span></td>' +
           '<td>'+(x.flag ? flagPill(x.flag) : supPill(x.supStatus))+'</td></tr>';
       }).join("") + '</tbody></table></div>';
   }
+  // تصدير كامل: البنود + سجل المرور، لقطاع أو لوحدة
+  function exportFull(f, btn){
+    var old = btn.textContent; busy(btn, true, "بيجهّز…");
+    run("exportFull", TOKEN, f).then(function(r){ csvDownload(r.rows, r.name); }).catch(function(err){ toast(errMsg(err)); }).then(function(){ busy(btn, false, old); });
+  }
+  $("#fullSector").addEventListener("click", function(){
+    var s = $("#uSector").value; if(!s){ toast("اختار القطاع الأول من فوق."); $("#uSector").focus(); return; }
+    exportFull({ sector: s }, this);
+  });
   $("#uList").addEventListener("click", function(e){
+    var fb = e.target.closest("button[data-full-unit]"); if(fb){ exportFull({ sector: fb.getAttribute("data-full-sec"), unit: fb.getAttribute("data-full-unit") }, fb); return; }
     var h = e.target.closest("[data-unit]"); if(!h) return;
     var g = unitsData[+h.getAttribute("data-unit")], key = g.sector + "|" + g.unit;
     openUnits[key] = !openUnits[key]; drawUnits(unitsR);
