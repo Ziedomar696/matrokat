@@ -545,7 +545,7 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
     var c = b.can, t = [];
     if(b.me.role === "admin") t.push("dash");
     if(c.add) t.push("add");
-    if(c.add) t.push("mine");
+    if(c.add || c.mine) t.push("mine");   // العرض بصلاحية «عرض وحدات القطاع»، والتسجيل جواها لصاحب «تسجيل حصر» بس
     if(c.patrol || c.events) t.push("patrol");
     if((c.dash || c.units) && b.me.role !== "admin") t.push("dash");
     if(c.auditsView || c.audit) t.push("audits");
@@ -1352,7 +1352,7 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
     run("savePerms", TOKEN, map).then(function(d){ AD = d; drawAdmin(); toast("اتحفظت الصلاحيات."); }).catch(function(err){ toast(errMsg(err)); }).then(function(){ busy(b, false, "حفظ الصلاحيات"); });
   });
   $("#permReset").addEventListener("click", function(){
-    var def = { add:["sec_sup"], patrol:["sec_sup","general_supervisor","emaar"], dash:["general_supervisor","emaar"], events:["general_supervisor","emaar"], auditsView:["general_supervisor","emaar"], audit:["emaar"], export:["emaar"], edit:[], cctv:["cctv"], units:["general_supervisor","emaar"] };
+    var def = { add:["sec_sup"], patrol:["sec_sup","general_supervisor","emaar"], dash:["general_supervisor","emaar"], events:["general_supervisor","emaar"], auditsView:["general_supervisor","emaar"], audit:["emaar"], export:["emaar"], edit:[], cctv:["cctv"], units:["general_supervisor","emaar"], mine:["sec_sup","general_supervisor","emaar"] };
     drawPerms(def); toast("اتعلّم على الافتراضي. دوس «حفظ الصلاحيات» علشان يتطبّق.");
   });
   function drawSecs(sel){

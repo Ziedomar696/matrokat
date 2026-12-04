@@ -64,7 +64,8 @@ const PERMS = {
   export: 'تحميل Excel',
   edit: 'تعديل ومسح القيود',
   cctv: 'رفع لقطات الكاميرات (CCTV)',
-  units: 'بيانات الوحدات'
+  units: 'بيانات الوحدات',
+  mine: 'عرض وحدات القطاع'
 };
 const DEFAULT_CAN = {
   add: ['sec_sup'],
@@ -76,7 +77,8 @@ const DEFAULT_CAN = {
   export: ['emaar'],
   edit: [],
   cctv: ['cctv'],
-  units: ['general_supervisor', 'emaar']
+  units: ['general_supervisor', 'emaar'],
+  mine: ['sec_sup', 'general_supervisor', 'emaar']
 };
 const PERMS_KEY = 'الصلاحيات (الأدوار الجديدة)';
 
