@@ -308,7 +308,7 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
     <div class="card" id="pMineCard"><h2>جولاتي الأخيرة</h2><div id="pMine"></div></div>
     <div class="card" id="wkCard" hidden>
       <h2>📅 جدول مرور المشرفين — الأسبوع</h2>
-      <p class="hint">وحدات القطاع اللي عليها بنود بتتقسم على ٧ أيام (من السبت للجمعة). مشرف الصبح (٧ص–٧م) ومشرف الليل (٧م–٧ص) كل واحد بيلف على كل الوحدات في الأسبوع، ومحدش فيهم بيمر على نفس الوحدة في نفس اليوم. الترتيب بيتغيّر كل أسبوع علشان ما يتكررش.</p>
+      <p class="hint">وحدات القطاع اللي عليها بنود بتتقسم على ٧ أيام (من السبت للجمعة). مشرف الصبح (٨ص–٨م) ومشرف الليل (٨م–٨ص) كل واحد بيلف على كل الوحدات في الأسبوع، ومحدش فيهم بيمر على نفس الوحدة في نفس اليوم. الترتيب بيتغيّر كل أسبوع علشان ما يتكررش.</p>
       <div class="bar-row">
         <label class="f">القطاع<select id="wkSector"></select></label>
         <label class="f">الأسبوع<select id="wkWeek"><option value="-1">اللي فات</option><option value="0" selected>الأسبوع ده</option><option value="1">الجاي</option></select></label>
@@ -510,7 +510,7 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
       <div class="secpick" id="uSecs"></div>
       <span class="hint">هيشوف ويسجّل ويتنبّه على القطاعات المعلّم عليها بس.</span>
     </div>
-    <label class="f" id="uShiftRow">الوردية (لجدول المرور)<select id="uShift"><option value="">حسب الساعة</option><option value="day">صبح (٧ص–٧م)</option><option value="night">ليل (٧م–٧ص)</option></select></label>
+    <label class="f" id="uShiftRow">الوردية (لجدول المرور)<select id="uShift"><option value="">حسب الساعة</option><option value="day">صبح (٨ص–٨م)</option><option value="night">ليل (٨م–٨ص)</option></select></label>
     <label class="f"><span id="uPassLbl">كلمة السر</span><input id="uPass" type="text" dir="ltr" autocomplete="new-password"></label>
     <label style="display:flex;gap:8px;align-items:center" id="uActiveRow"><input type="checkbox" id="uActive" checked style="width:auto"> الحساب شغال</label>
     <div class="status err" id="uMsg"></div>
@@ -717,7 +717,14 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
   function drawAlerts(d){
     var h = "";
     if(d.flaggedList.length) h += '<div class="alert red"><b>⚠ يوجد '+d.flagged+' بلاغ يحتاج متابعة فورية</b><ul>' + d.flaggedList.map(function(e){ return "<li>"+esc(e.item)+" — وحدة "+esc(e.unit)+" ("+bd(e.sector)+") — "+esc(e.flag)+" — آخر مرور: <span class=\"num\">"+esc(e.lastCheck || "—")+"</span> "+esc(e.lastCheckBy)+"</li>"; }).join("") + '</ul></div>';
-    if(d.overdueList.length) h += '<div class="alert amber"><b>⏱ '+d.overdueCount+' عنصر متأخر عليه مرور دوري (أكتر من '+d.overdueDays+' أيام)</b><ul>' + d.overdueList.map(function(e){ return "<li>"+esc(e.item)+" — وحدة "+esc(e.unit)+" ("+bd(e.sector)+") — من "+e.daysSince+" يوم من غير مرور</li>"; }).join("") + '</ul></div>';
+    var ou = d.overdueUnits || [];
+    if(ou.length){
+      var nUnits = ou.reduce(function(n, s){ return n + s.units.length; }, 0);
+      h += '<div class="alert amber"><b>⏱ '+fmt(nUnits)+' وحدة متأخر عليها مرور دوري (أكتر من '+d.overdueDays+' أيام) في '+ou.length+' قطاع</b><ul>' +
+        ou.map(function(s){
+          return "<li><b>"+bd(s.sector)+"</b> — "+s.units.length+" وحدة: " + s.units.slice(0, 30).map(function(u){ return '<span class="num">'+esc(u.unit)+'</span> <span class="hint">('+u.days+' يوم)</span>'; }).join("، ") + (s.units.length > 30 ? " … و" + (s.units.length - 30) + " وحدة كمان" : "") + "</li>";
+        }).join("") + '</ul></div>';
+    }
     var open = (d.progress || []).filter(function(p){ return !p.complete; }), full = (d.progress || []).filter(function(p){ return p.complete; });
     if((d.progress || []).length) h += open.length
       ? '<div class="alert amber"><b>📋 اكتمل حصر الوحدات في '+full.length+' من '+d.progress.length+' قطاع — '+fmt(d.unitsLeft)+' وحدة قيد الحصر</b><span class="hint">التفاصيل لكل قطاع في «إنجاز الحصر حسب القطاع» تحت.</span></div>'

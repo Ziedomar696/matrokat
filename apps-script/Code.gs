@@ -31,9 +31,9 @@ const P_HEADERS = ['رقم القيد', 'الوحدة', 'القطاع', 'الص�
 const A_HEADERS = ['التاريخ', 'مشرف أمن إعمار', 'الحساب', 'القطاع', 'الوحدة', 'التقييم', 'ملاحظات'];
 const L_HEADERS = ['التاريخ', 'الحساب', 'رقم القيد', 'الحقل', 'من', 'إلى'];
 const U_HEADERS = ['اسم المستخدم', 'الاسم', 'الدور', 'الشركة', 'نشط', 'آخر دخول', 'تاريخ الإنشاء', 'الإيميل', 'salt', 'hash', 'ver', 'القطاعات', 'الوردية'];
-// ورديات مشرفين الأمن: الصبح من ٧ الصبح لـ ٧ بالليل، والليل من ٧ بالليل لـ ٧ الصبح
+// ورديات مشرفين الأمن: الصبح من ٨ الصبح لـ ٨ بالليل، والليل من ٨ بالليل لـ ٨ الصبح
 const SHIFTS = { day: 'صبح', night: 'ليل' };
-const SHIFT_START = { day: 7, night: 19 };
+const SHIFT_START = { day: 8, night: 20 };
 const LIST_HEADERS = ['القائمة', 'القيمة', 'نشط', 'صورة (Drive ID)', 'مصغّرة', 'الشركة'];
 const V_HEADERS = ['المفتاح', 'اليوم', 'الوحدة', 'القطاع', 'الشخص', 'حساب الشخص', 'الدور', 'لقطة الكاميرا (Drive ID)', 'رفعها', 'تاريخ الرفع', 'ملاحظات'];
 
@@ -846,10 +846,21 @@ function entry_(id) {
 function clientEntry_(e) {
   const o = Object.assign({}, e); delete o.row; delete o.photoId;
   o.verified = e.hoStatus === HO.done;
-  o.daysSince = daysSince_(e.lastCheck || e.hoDate);
+  // العدّ بيبدأ من آخر مرور، أو من يوم ما المرور اتفتح في القطاع (أيهما أحدث)، مش من يوم التسجيل
+  const active = patrolActive_(e.sector), since = active ? patrolOpenSince_(e.sector) : '';
+  let base = String(e.lastCheck || e.hoDate || '');
+  if (since && base.slice(0, 10) < since) base = since;
+  o.daysSince = daysSince_(base);
   // «متأخر عليه مرور» بيتحسب بس في القطاعات اللي المرور فيها شغال (مش مقفول ولا مستني اكتمال الحصر)
-  o.overdue = o.verified && o.daysSince !== null && o.daysSince > overdueDays_() && patrolActive_(e.sector);
+  o.overdue = o.verified && o.daysSince !== null && o.daysSince > overdueDays_() && active;
   return o;
+}
+/** يوم ما المرور اتفتح في القطاع (yyyy-MM-dd). لو مش متسجل، بيتسجل النهارده أول مرة نلاقي المرور فيه شغال. */
+function patrolOpenSince_(sector) {
+  const m = memo_('popen', function () { return PropertiesService.getScriptProperties().getProperties(); });
+  const k = 'SEC_OPEN|' + sector;
+  if (!m[k]) { m[k] = dayKey_(new Date()); try { PropertiesService.getScriptProperties().setProperty(k, m[k]); } catch (e) {} }
+  return m[k];
 }
 function patrolActive_(sector) {
   const m = memo_('pactive', function () { return {}; });
@@ -1035,8 +1046,15 @@ function savePatrolModes(token, map) {
     const sh = settingsSheet_();
     let r = -1;
     values_(sh, 1).forEach(function (x, i) { if (String(x[0]).trim() === PATROL_KEY) r = i + 2; });
+    // القطاع اللي اتقفل: يتشال يوم الفتح، فلما يتفتح تاني العدّ يبدأ من جديد
+    const before = patrolModes_(), props = PropertiesService.getScriptProperties();
+    Object.keys(map || {}).forEach(function (k) {
+      const was = before[k] || 'auto', now = map[k];
+      if (now === 'closed' && was !== 'closed') props.deleteProperty('SEC_OPEN|' + k);
+      if (now === 'open' && was !== 'open') props.setProperty('SEC_OPEN|' + k, dayKey_(new Date()));
+    });
     if (r > 0) sh.getRange(r, 2).setValue(JSON.stringify(out)); else sh.appendRow([PATROL_KEY, JSON.stringify(out)]);
-    forget_('pmodes'); forget_('pactive');
+    forget_('pmodes'); forget_('pactive'); forget_('popen');
   } finally { lock.releaseLock(); }
   return adminData(token);
 }
@@ -1321,8 +1339,23 @@ function dashboard(token) {
     coverage: activeVerified.length ? Math.round((activeVerified.length - overdue.length) / activeVerified.length * 100) : null,
     overdueDays: overdueDays_(),
     flaggedList: flagged.slice(0, 60),
-    overdueList: overdue.sort(function (a, b) { return b.daysSince - a.daysSince; }).slice(0, 60)
+    overdueList: overdue.sort(function (a, b) { return b.daysSince - a.daysSince; }).slice(0, 60),
+    overdueUnits: overdueBySector_(overdue)
   };
+}
+
+/** المتأخر متجمّع: قطاع ← وحداته (كل وحدة: عدد البنود المتأخرة وأقدم مرور). */
+function overdueBySector_(list) {
+  const secs = {}, order = [];
+  list.forEach(function (e) {
+    let s = secs[e.sector]; if (!s) { s = secs[e.sector] = { sector: e.sector, units: {}, list: [] }; order.push(s); }
+    const k = String(e.unit).toUpperCase();
+    let u = s.units[k]; if (!u) { u = s.units[k] = { unit: e.unit, items: 0, days: 0 }; s.list.push(u); }
+    u.items++; if (e.daysSince > u.days) u.days = e.daysSince;
+  });
+  return order.map(function (s) {
+    return { sector: s.sector, units: s.list.sort(function (a, b) { return b.days - a.days; }) };
+  }).sort(function (a, b) { return b.units.length - a.units.length; });
 }
 
 function matches_(e, f) {
