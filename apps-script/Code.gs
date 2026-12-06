@@ -27,7 +27,7 @@ const E_HEADERS = ['رقم القيد', 'رقم الوحدة', 'القطاع', '
   'حالة المشرف', 'المشرف', 'تاريخ المراجعة', 'حالة المطابقة', 'تاريخ المطابقة',
   'الحالة الميدانية', 'آخر مرور', 'آخر مرور بواسطة', 'آخر تعديل', 'محذوف', 'صورة (Drive ID)'];
 const EC = {}; E_HEADERS.forEach(function (h, i) { EC[h] = i; });
-const P_HEADERS = ['رقم القيد', 'الوحدة', 'القطاع', 'الصنف', 'التاريخ', 'بواسطة', 'الحساب', 'الدور', 'الشركة', 'الحالة'];
+const P_HEADERS = ['رقم القيد', 'الوحدة', 'القطاع', 'الصنف', 'التاريخ', 'بواسطة', 'الحساب', 'الدور', 'الشركة', 'الحالة', 'الإجراء المتخذ'];
 const A_HEADERS = ['التاريخ', 'مشرف أمن إعمار', 'الحساب', 'القطاع', 'الوحدة', 'التقييم', 'ملاحظات'];
 const L_HEADERS = ['التاريخ', 'الحساب', 'رقم القيد', 'الحقل', 'من', 'إلى'];
 const U_HEADERS = ['اسم المستخدم', 'الاسم', 'الدور', 'الشركة', 'نشط', 'آخر دخول', 'تاريخ الإنشاء', 'الإيميل', 'salt', 'hash', 'ver', 'القطاعات', 'الوردية'];
@@ -870,10 +870,10 @@ function nextId_() {
     n = 0;
     values_(entriesSheet_(), 1).forEach(function (r) { const k = Number(String(r[0]).replace(/\D/g, '')); if (k > n) n = k; });
   }
-  let id;
-  do { n++; id = 'MT-' + ('000000' + n).slice(-6); } while (rowOfId_(entriesSheet_(), id));
+  // العداد لوحده كفاية (بيزيد جوه القفل)، من غير ما ندوّر في الشيت كله مع كل تسجيل
+  n++;
   props.setProperty('ENTRY_SEQ', String(n));
-  return id;
+  return 'MT-' + ('000000' + n).slice(-6);
 }
 
 function mustUnit_(unit, sector) {
@@ -892,9 +892,11 @@ function addEntry(token, d) {
   if (l.items.indexOf(item) < 0) throw new Error('اختار الصنف.');
   if (!(qty >= 1 && qty <= 9999)) throw new Error('اكتب الكمية (رقم من ١ أو أكتر).');
   mustUnit_(unit, sector);
+  // القفل لرقم القيد بس (أجزاء من الثانية)، والكتابة برّه القفل
   const lock = LockService.getScriptLock(); lock.waitLock(LOCK_WAIT);
-  try {
-    const id = nextId_();
+  let id;
+  try { id = nextId_(); } finally { lock.releaseLock(); }
+  {
     const now = stamp_(new Date());
     const row = new Array(E_HEADERS.length).fill('');
     row[EC['رقم القيد']] = id; row[EC['رقم الوحدة']] = unit; row[EC['القطاع']] = sector; row[EC['الصنف']] = item; row[EC['الكمية']] = String(qty);
@@ -902,10 +904,10 @@ function addEntry(token, d) {
     // مشرف الأمن هو اللي بيسجّل، فالقيد بيتعتمد ويدخل المرور الدوري على طول.
     row[EC['تاريخ الحصر']] = "'" + now; row[EC['حالة المشرف']] = SUP.approved; row[EC['المشرف']] = u.name; row[EC['تاريخ المراجعة']] = "'" + now;
     row[EC['حالة المطابقة']] = HO.done; row[EC['تاريخ المطابقة']] = "'" + now;
-    entriesSheet_().appendRow(row);
+    entriesSheet_().appendRow(row);   // appendRow آمنة لو اتنين كتبوا في نفس اللحظة: كل واحد بياخد صف لوحده
     entriesChanged_();
     return { id: id };
-  } finally { lock.releaseLock(); }
+  }
 }
 
 /** آخر قيود مشرف الأمن ده. */
@@ -930,6 +932,25 @@ function sectorEntries(token, f) {
   }).slice(0, 4000).map(clientEntry_);
   const empty = sector ? emptyUnits_().filter(function (x) { return x.sector === sector; }) : emptyUnits_().filter(function (x) { return inScope_(u, x.sector); });
   return { needSector: false, list: list, empty: empty };
+}
+
+/** بنود وحدة واحدة: بحث في عمود «رقم الوحدة» بس وقراية الصفوف اللي اتلقت، من غير قراية شيت القيود كله ومن غير ما نلمس الكاش. */
+function unitEntries(token, sector, unit) {
+  const u = auth_(token);
+  sector = String(sector || '').trim();
+  mustScope_(u, sector);
+  const key = String(unit || '').trim();
+  const sh = entriesSheet_(), last = sh.getLastRow();
+  if (!key || last < 2) return { needSector: false, list: [] };
+  const KEY = key.toUpperCase();
+  const out = [];
+  sh.getRange(2, EC['رقم الوحدة'] + 1, last - 1, 1).createTextFinder(key).matchEntireCell(true).findAll().forEach(function (c) {
+    const row = c.getRow(), r = sh.getRange(row, 1, 1, E_HEADERS.length).getValues()[0].map(fmt_);
+    if (!liveRow_(r) || String(r[EC['القطاع']]).trim() !== sector || String(r[EC['رقم الوحدة']]).trim().toUpperCase() !== KEY) return;
+    out.push(rowToEntry_(r, row));
+  });
+  out.sort(function (a, b) { return b.row - a.row; });   // الأحدث الأول (زي باقي البرنامج)
+  return { needSector: false, list: out.map(clientEntry_) };
 }
 
 /** ملخص القطاع بالوحدة (من غير حد أقصى): كل وحدة عليها كام بند ومين سجّلها. البنود نفسها بتتجاب لما الوحدة تتفتح. */
@@ -986,8 +1007,13 @@ function patrolModes_() { return memo_('pmodes', function () {
 }); }
 function patrolMode_(sector) { const m = patrolModes_()[sector]; return PATROL_MODES[m] ? m : 'auto'; }
 /** {open, mode, why, ...progress} للمستخدم ده في القطاع ده. */
+// القطاع لما يكمل حصره بيتحفظ إنه مكتمل، علشان المرور ما يقراش شيت القيود كله مع كل ضغطة
+function sectorDoneSaved_(sector) { return PropertiesService.getScriptProperties().getProperty('SEC_DONE|' + sector) === '1'; }
 function patrolState_(u, sector) {
-  const mode = patrolMode_(sector), p = sectorProgress_(sector);
+  const mode = patrolMode_(sector);
+  if (mode === 'auto' && u.role !== 'admin' && sectorDoneSaved_(sector)) return { open: true, mode: mode, why: '', sector: sector, complete: true };
+  const p = sectorProgress_(sector);
+  if (p.complete && p.total) { try { PropertiesService.getScriptProperties().setProperty('SEC_DONE|' + sector, '1'); } catch (e) {} }
   let open, why = '';
   if (u.role === 'admin') open = true;
   else if (mode === 'closed') { open = false; why = 'closed'; }
@@ -1181,36 +1207,61 @@ function patrolList(token, sector, unit, mineOnly) {
   return list.slice(0, 1500);
 }
 
-function patrol(token, id, status) {
+// المرور من غير قفل: السطر في شيت المرور بيتضاف بـ appendRow (آمنة لو اتنين كتبوا في نفس اللحظة)،
+// والخانات اللي بتتكتب في صف البند نفسه (رقم الصف ثابت لأن المسح بيعلّم بس، مش بيشيل الصف).
+function patrol(token, id, status, action) {
   forget_('entries');
   const u = auth_(token, 'patrol');
   if (FIELD.indexOf(status) < 0) throw new Error('حالة غير صحيحة.');
-  let e;
-  // الفحوصات التقيلة (حالة المرور في القطاع) برّه القفل، علشان القفل ما يتمسكش وقت طويل وباقي المشرفين يستنوا
-  const pre = entry_(id);
-  if (!pre) throw new Error('القيد ده مش موجود.');
-  mustScope_(u, pre.sector);
-  const ps = patrolState_(u, pre.sector);
+  action = status === 'موجود' ? '' : clean_(action, 500);
+  if (status !== 'موجود' && !action) throw new Error('اكتب الإجراء المتخذ.');
+  const e = entry_(id);
+  if (!e) throw new Error('القيد ده مش موجود.');
+  mustScope_(u, e.sector);
+  if (e.hoStatus !== HO.done) throw new Error('القيد ده لسه ما اتعتمدش.');
+  const ps = patrolState_(u, e.sector);
   if (!ps.open) throw new Error(ps.why === 'closed' ? 'الإدارة قافلة المرور الدوري في القطاع ده دلوقتي.' : 'المرور الدوري في القطاع ده هيتفتح بعد ما كل وحداته تتحصر.');
-  const lock = LockService.getScriptLock(); lock.waitLock(LOCK_WAIT);
-  try {
-    e = entry_(id);
-    if (!e) throw new Error('القيد ده مش موجود.');
-    if (e.hoStatus !== HO.done) throw new Error('القيد ده لسه ما اتعتمدش.');
-    const now = stamp_(new Date());
-    patrolsSheet_().appendRow([e.id, e.unit, e.sector, e.item, "'" + now, u.name, u.username, ROLES[u.role], u.company || '', status]);
-    const sh = entriesSheet_();
-    sh.getRange(e.row, EC['الحالة الميدانية'] + 1).setValue(status === 'موجود' ? '' : status);
-    sh.getRange(e.row, EC['آخر مرور'] + 1).setValue("'" + now);
-    sh.getRange(e.row, EC['آخر مرور بواسطة'] + 1).setValue(u.name + ' (' + ROLES[u.role] + ')');
-    entriesChanged_();
-  } finally { lock.releaseLock(); }
-  if (status !== 'موجود') alertMissing_(e, status, u);
+  writePatrol_(e, status, action, u, stamp_(new Date()));
+  entriesChanged_();
+  if (status !== 'موجود') alertMissing_(e, status, u, action);
   return { ok: true };
+}
+function writePatrol_(e, status, action, u, now) {
+  patrolsSheet_().appendRow([e.id, e.unit, e.sector, e.item, "'" + now, u.name, u.username, ROLES[u.role], u.company || '', status, action || '']);
+  // الحالة الميدانية + آخر مرور + آخر مرور بواسطة: جنب بعض، فكتابة واحدة بدل ٣
+  entriesSheet_().getRange(e.row, EC['الحالة الميدانية'] + 1, 1, 3)
+    .setValues([[status === 'موجود' ? '' : status, "'" + now, u.name + ' (' + ROLES[u.role] + ')']]);
+}
+/** «كل البنود لسه موجودة»: كل بنود الوحدة في طلب واحد. */
+function patrolMany(token, ids) {
+  forget_('entries');
+  const u = auth_(token, 'patrol');
+  ids = (ids || []).map(String).filter(function (x, i, a) { return x && a.indexOf(x) === i; }).slice(0, 300);
+  if (!ids.length) return { ok: true, n: 0 };
+  const first = entry_(ids[0]);
+  if (!first) throw new Error('القيد ده مش موجود.');
+  // بحث واحد على الوحدة بدل بحث لكل بند
+  const sh = entriesSheet_(), last = sh.getLastRow(), byId = {};
+  sh.getRange(2, EC['رقم الوحدة'] + 1, last - 1, 1).createTextFinder(first.unit).matchEntireCell(true).findAll().forEach(function (c) {
+    const r = sh.getRange(c.getRow(), 1, 1, E_HEADERS.length).getValues()[0].map(fmt_);
+    if (liveRow_(r)) byId[String(r[EC['رقم القيد']])] = rowToEntry_(r, c.getRow());
+  });
+  const states = {}, now = stamp_(new Date());
+  let n = 0;
+  ids.forEach(function (id) {
+    const e = byId[id] || entry_(id);
+    if (!e || e.hoStatus !== HO.done || !inScope_(u, e.sector)) return;
+    if (!(e.sector in states)) states[e.sector] = patrolState_(u, e.sector);
+    if (!states[e.sector].open) return;
+    writePatrol_(e, 'موجود', '', u, now); n++;
+  });
+  if (!n) { const s0 = states[first.sector]; if (s0 && !s0.open) throw new Error(s0.why === 'closed' ? 'الإدارة قافلة المرور الدوري في القطاع ده دلوقتي.' : 'المرور الدوري في القطاع ده هيتفتح بعد ما كل وحداته تتحصر.'); }
+  entriesChanged_();
+  return { ok: true, n: n };
 }
 
 /** إيميل فوري للمكتب الرئيسي والمشرفين (اللي عليهم إيميل) لما حاجة تتسجل مفقودة أو تالفة. */
-function alertMissing_(e, status, u) {
+function alertMissing_(e, status, u, action) {
   try {
     let to = users_().filter(function (x) { return x.active && x.email && (x.role === 'admin' || x.role === 'general_supervisor') && inScope_(x, e.sector); }).map(function (x) { return x.email; });
     if (!to.length) { try { to = [Session.getEffectiveUser().getEmail()]; } catch (err) {} }
@@ -1218,10 +1269,11 @@ function alertMissing_(e, status, u) {
     const body = '<div dir="rtl" style="font-family:Tahoma,Arial,sans-serif">' +
       '<h3 style="color:#A93D28">⚠ بلاغ: ' + esc_(e.item) + ' — ' + esc_(status) + '</h3>' +
       '<p>الوحدة <b>' + esc_(e.unit) + '</b> (' + esc_(e.sector) + ') · الكمية ' + e.qty + ' · قيد ' + esc_(e.id) + '</p>' +
+      (action ? '<p><b>الإجراء المتخذ:</b> ' + esc_(action) + '</p>' : '') +
       '<p>سجّله: ' + esc_(u.name) + ' (' + esc_(ROLES[u.role]) + (u.company ? ' — ' + esc_(u.company) : '') + ') · ' + stamp_(new Date()) + '</p>' +
       '<p>افتح تطبيق متابعة المتروكات للمتابعة.</p></div>';
     MailApp.sendEmail({ to: to.join(','), subject: '⚠ متروكات: ' + e.item + ' ' + status + ' — وحدة ' + e.unit, htmlBody: body,
-      body: e.item + ' — ' + status + ' — وحدة ' + e.unit + ' (' + e.sector + ')' });
+      body: e.item + ' — ' + status + ' — وحدة ' + e.unit + ' (' + e.sector + ')' + (action ? ' — الإجراء المتخذ: ' + action : '') });
   } catch (err) {}
 }
 
@@ -1233,7 +1285,7 @@ function myPatrols(token) {
 }
 function patrolObj_(r, row) {
   return { id: String(r[0]), unit: String(r[1]), sector: String(r[2]), item: String(r[3]), date: String(r[4]), by: String(r[5]), role: String(r[7]), company: String(r[8] || ''), status: String(r[9]),
-    user: String(r[6] || ''), row: row || 0 };
+    action: String(r[10] || ''), user: String(r[6] || ''), row: row || 0 };
 }
 
 function patrolEvents(token, limit) {
@@ -1554,10 +1606,10 @@ function exportEntries(token, f) {
 function exportPatrols(token) {
   const u = auth_(token, 'export');
   const cams = camMap_();
-  return [['رقم القيد', 'التاريخ', 'بواسطة', 'الدور', 'الشركة', 'الوحدة', 'القطاع', 'الصنف', 'الحالة', 'لقطة كاميرا للزيارة', 'رفعها', 'ملاحظات الكاميرا']].concat(
+  return [['رقم القيد', 'التاريخ', 'بواسطة', 'الدور', 'الشركة', 'الوحدة', 'القطاع', 'الصنف', 'الحالة', 'الإجراء المتخذ', 'لقطة كاميرا للزيارة', 'رفعها', 'ملاحظات الكاميرا']].concat(
     values_(patrolsSheet_(), P_HEADERS.length).reverse().filter(function (r) { return inScope_(u, r[2]); }).map(function (r) {
       const c = cams[visitKey_(r[4], r[1], r[6])];
-      return [r[0], r[4], r[5], r[7], r[8], r[1], r[2], r[3], r[9], c ? 'نعم' : 'لا', c ? c.by : '', c ? c.note : '']; }));
+      return [r[0], r[4], r[5], r[7], r[8], r[1], r[2], r[3], r[9], r[10] || '', c ? 'نعم' : 'لا', c ? c.by : '', c ? c.note : '']; }));
 }
 function exportAudits(token) {
   const u = auth_(token, 'export');

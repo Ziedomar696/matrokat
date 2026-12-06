@@ -788,7 +788,7 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
     var unit = unitValue("a"), sec = $("#aSector").value, box = $("#aUnitItems");
     if(!unit || !sec){ box.innerHTML = ""; return; }
     var k = unitKey({ unit: unit, sector: sec });
-    run("sectorEntries", TOKEN, { unit: unit, sector: sec }).then(function(r){ var list = r.list || [];
+    run("unitEntries", TOKEN, sec, unit).then(function(r){ var list = r.list || [];
       if(unitKey({ unit: unitValue("a"), sector: $("#aSector").value }) !== k) return;
       var g = { unit: unit, sector: sec, items: list.filter(function(e){ return unitKey(e) === k; }) };
       box.innerHTML = g.items.length ? '<div class="ucard"><div class="uh"><div><div class="u">🏠 الوحدة دي اتسجلت قبل كده <span class="num">'+esc(unit)+'</span></div><div class="m"><span>'+bd(sec)+'</span><span>'+unitSummary(g)+'</span><span>سجّلها: '+esc(whoList(g.items).join(' و '))+'</span></div></div></div>' +
@@ -912,7 +912,7 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
     var draw = function(list){ if(!c.classList.contains("open")) return; while(h.nextSibling) c.removeChild(h.nextSibling); h.insertAdjacentHTML("afterend", list.map(itemCard).join("")); };
     if(MITEMS[k]){ draw(MITEMS[k]); return; }
     h.insertAdjacentHTML("afterend", '<div class="empty">بيحمّل البنود…</div>');
-    run("sectorEntries", TOKEN, { sector: MINE.sector, unit: g.unit }).then(function(r){ MITEMS[k] = r.list || []; draw(MITEMS[k]); }).catch(function(err){ toast(errMsg(err)); });
+    run("unitEntries", TOKEN, MINE.sector, g.unit).then(function(r){ MITEMS[k] = r.list || []; draw(MITEMS[k]); }).catch(function(err){ toast(errMsg(err)); });
   }
   $("#mSector").addEventListener("change", function(){ $("#mUnit").value = ""; loadMine(); });
   $("#mWho").addEventListener("change", function(){ drawMine(false); });
@@ -1070,7 +1070,7 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
       var ids = all.getAttribute("data-p-all").split(",").filter(function(id){ return ucard.querySelector('button[data-p][data-id="'+id+'"]'); });   // اللي اتسجل لوحده ما يتكررش
       if(!ids.length){ all.closest(".btns").innerHTML = '<span class="pill p-green">✓ اتسجل المرور</span>'; return; }
       ucard.querySelectorAll("button").forEach(function(x){ x.disabled = true; }); all.textContent = "بيسجّل…";
-      runEach("patrol", ids, "موجود").then(function(){
+      run("patrolMany", TOKEN, ids).then(function(){
         toast("اتسجل المرور على " + ids.length + " بنود ✓");
         var uc = all.closest(".ucard"); ids.forEach(function(id){ var bb = uc.querySelector('button[data-p][data-id="'+id+'"]'); if(bb){ var c = bb.closest(".pcard"); c.classList.remove("late"); c.querySelector(".btns").innerHTML = '<span class="pill p-green">✓ موجود</span>'; } });
         all.closest(".btns").innerHTML = '<span class="pill p-green">✓ اتسجل المرور</span>'; loadMyPatrols(); if(!$("#schCard").hidden) loadSchedule();
@@ -1078,19 +1078,39 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
         .catch(function(err){ toast(errMsg(err)); loadPatrol(); });
       return;
     }
-    var b = e.target.closest("button[data-p]"); if(!b) return;
-    var st = b.getAttribute("data-p");
-    if(st !== "موجود" && armed !== b){ armed = b; b.textContent = "اضغط تاني للتأكيد"; setTimeout(function(){ if(armed === b){ armed = null; b.textContent = st; } }, 4000); return; }
-    armed = null;
-    b.closest(".btns").querySelectorAll("button").forEach(function(x){ x.disabled = true; });
-    run("patrol", TOKEN, b.getAttribute("data-id"), st).then(function(){ if(!$("#schCard").hidden) loadSchedule();
+    // مفقود / تالف: تظهر خانة «الإجراء المتخذ» ولازم تتكتب قبل التأكيد
+    var cx = e.target.closest("button[data-pact-cancel]");
+    if(cx){ var pc = cx.closest(".pcard"); pc.querySelector(".pact").remove(); pc.querySelector(".btns").hidden = false; return; }
+    var ok = e.target.closest("button[data-pact-ok]");
+    var b = ok || e.target.closest("button[data-p]"); if(!b) return;
+    var st = b.getAttribute(ok ? "data-pact-ok" : "data-p"), action = "";
+    if(st !== "موجود" && !ok){
+      var pc2 = b.closest(".pcard"), old = pc2.querySelector(".pact"); if(old) old.remove();
+      pc2.querySelector(".btns").hidden = true;
+      pc2.insertAdjacentHTML("beforeend", '<div class="pact" style="grid-column:1/-1;display:grid;gap:8px"><label class="f">الإجراء المتخذ ('+esc(st)+')<textarea data-pact-txt placeholder="مثال: تم إبلاغ المالك / تم عمل محضر / تم إبلاغ مشرف الوردية…"></textarea></label>' +
+        '<div class="actions"><button class="sm '+(st === "مفقود" ? "bad" : "warn")+'" type="button" data-pact-ok="'+esc(st)+'" data-id="'+esc(b.getAttribute("data-id"))+'">تأكيد: '+esc(st)+'</button><button class="sm ghost" type="button" data-pact-cancel="1">إلغاء</button></div><div class="status err" data-pact-msg></div></div>');
+      pc2.querySelector("[data-pact-txt]").focus();
+      return;
+    }
+    if(ok){
+      action = b.closest(".pact").querySelector("[data-pact-txt]").value.trim();
+      if(!action){ b.closest(".pact").querySelector("[data-pact-msg]").textContent = "اكتب الإجراء المتخذ."; return; }
+      b.closest(".pact").querySelectorAll("button,textarea").forEach(function(x){ x.disabled = true; });
+    }
+    b.closest(".pcard").querySelectorAll(".btns button").forEach(function(x){ x.disabled = true; });
+    run("patrol", TOKEN, b.getAttribute("data-id"), st, action).then(function(){ if(!$("#schCard").hidden) loadSchedule();
       toast(st === "موجود" ? "اتسجل المرور ✓" : "اتسجل البلاغ: " + st + ". اتبعت تنبيه للمكتب الرئيسي.");
       var card = b.closest(".pcard"), t = new Date(), hhmm = ("0" + t.getHours()).slice(-2) + ":" + ("0" + t.getMinutes()).slice(-2);
       card.classList.remove("late"); card.classList.toggle("flag", st !== "موجود");
-      card.querySelector(".btns").innerHTML = '<span class="pill '+(st === "موجود" ? "p-green" : "p-red")+'">✓ '+esc(st)+' · <span class="num">'+hhmm+'</span></span>';
+      var pa = card.querySelector(".pact"); if(pa) pa.remove();
+      var bt = card.querySelector(".btns"); bt.hidden = false;
+      bt.innerHTML = '<span class="pill '+(st === "موجود" ? "p-green" : "p-red")+'">✓ '+esc(st)+' · <span class="num">'+hhmm+'</span></span>' + (action ? '<span class="hint">الإجراء: '+esc(action)+'</span>' : "");
       loadMyPatrols();
     })
-      .catch(function(err){ toast(errMsg(err)); loadPatrol(); });
+      .catch(function(err){
+        var pa = ok && b.closest(".pact");   // لو فيه إجراء مكتوب ما يضيعش: الرسالة تظهر وتقدر تأكد تاني
+        if(pa){ pa.querySelector("[data-pact-msg]").textContent = errMsg(err); pa.querySelectorAll("button,textarea").forEach(function(x){ x.disabled = false; }); return; }
+        toast(errMsg(err)); loadPatrol(); });
   });
 
   // ================================================================ dashboard
@@ -1192,7 +1212,7 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
     var kv = [["الوحدة", e.unit + " · \u2068" + e.sector + "\u2069"], ["سجّله", e.guardName + " · " + e.guardDate], ["ملاحظات", e.notes], ["حالة المشرف", e.supStatus + (e.supName ? " — " + e.supName + " · " + e.supDate : "")],
       ["حالة المطابقة", e.hoStatus + (e.hoDate ? " · " + e.hoDate : "")], ["آخر مرور", e.lastCheck ? e.lastCheck + " — " + e.lastCheckBy : (e.verified ? "لسه مفيش مرور" : "")], ["آخر تعديل", e.edited]];
     $("#eKv").innerHTML = kv.filter(function(k){ return k[1]; }).map(function(k){ return "<dt>"+esc(k[0])+"</dt><dd>"+esc(k[1]).replace(/(\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?)/g, "\u2066$1\u2069")+"</dd>"; }).join("");
-    $("#eChecks").innerHTML = r.checks.map(function(c, i){ return '<li><b>'+esc(c.status)+'</b> — '+esc(c.by)+' ('+esc(c.role)+(c.company ? " — "+esc(c.company) : "")+') · <span class="num">'+esc(c.date)+'</span>'+camLine(c, i)+'</li>'; }).join("") || "<li>لسه مفيش مرور</li>";
+    $("#eChecks").innerHTML = r.checks.map(function(c, i){ return '<li><b>'+esc(c.status)+'</b>'+(c.action ? ' (الإجراء: '+esc(c.action)+')' : '')+' — '+esc(c.by)+' ('+esc(c.role)+(c.company ? " — "+esc(c.company) : "")+') · <span class="num">'+esc(c.date)+'</span>'+camLine(c, i)+'</li>'; }).join("") || "<li>لسه مفيش مرور</li>";
     $("#eCam").innerHTML = e.hasCam ? '<h3 style="margin-bottom:4px">لقطة الكاميرا وقت التسجيل</h3>' + camLine(e, -1) : "";
     $("#eEditsBox").hidden = !r.edits.length;
     $("#eEdits").innerHTML = r.edits.map(function(x){ return '<li><b>'+esc(x.field)+'</b>: «'+esc(x.from)+'» ← «'+esc(x.to)+'» — '+esc(x.by)+' · <span class="num">'+esc(x.at)+'</span></li>'; }).join("");
@@ -1288,7 +1308,7 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
   // ================================================================ patrol events / audits
   function loadEvents(){
     run("patrolEvents", TOKEN, 150).then(function(list){
-      $("#evTable").innerHTML = table(["التاريخ","بواسطة","الدور","الوحدة / الصنف","الحالة","الكاميرا"], list.map(function(p){ return ['<span class="num">'+esc(p.date)+'</span>', esc(p.by), esc(p.role), '<span class="num">'+esc(p.unit)+'</span> — '+esc(p.item), '<span class="pill '+(p.status === "موجود" ? "p-green" : "p-red")+'">'+esc(p.status)+'</span>', p.hasCam ? '<span class="pill p-green">📷 فيه لقطة</span>' : '<span class="pill p-grey">مفيش</span>']; }), function(i){ return ' class="click" data-id="'+esc(list[i].id)+'"'; });
+      $("#evTable").innerHTML = table(["التاريخ","بواسطة","الدور","الوحدة / الصنف","الحالة","الكاميرا"], list.map(function(p){ return ['<span class="num">'+esc(p.date)+'</span>', esc(p.by), esc(p.role), '<span class="num">'+esc(p.unit)+'</span> — '+esc(p.item), '<span class="pill '+(p.status === "موجود" ? "p-green" : "p-red")+'">'+esc(p.status)+'</span>'+(p.action ? '<div class="hint" style="white-space:normal">'+esc(p.action)+'</div>' : ''), p.hasCam ? '<span class="pill p-green">📷 فيه لقطة</span>' : '<span class="pill p-grey">مفيش</span>']; }), function(i){ return ' class="click" data-id="'+esc(list[i].id)+'"'; });
     }).catch(function(err){ toast(errMsg(err)); });
   }
   $("#csvPatrols").addEventListener("click", function(){ run("exportPatrols", TOKEN).then(function(rows){ csvDownload(rows, "إشعارات_المرور"); }).catch(function(err){ toast(errMsg(err)); }); });
