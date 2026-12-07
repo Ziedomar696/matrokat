@@ -903,22 +903,50 @@ function addEntry(token, d) {
   if (l.items.indexOf(item) < 0) throw new Error('اختار الصنف.');
   if (!(qty >= 1 && qty <= 9999)) throw new Error('اكتب الكمية (رقم من ١ أو أكتر).');
   mustUnit_(unit, sector);
-  // القفل لرقم القيد بس (أجزاء من الثانية)، والكتابة برّه القفل
+  const notes = clean_(d.notes, 1000);
+  // بنود كل وحدة موحّدة: لو نفس الصنف متسجل في نفس الوحدة، الكمية بتتضاف عليه بدل قيد جديد.
+  // البحث + الكتابة جوه القفل علشان مشرفين اتنين ما يسجّلوش نفس البند في نفس اللحظة كقيدين (البحث على الوحدة بس، فهو سريع).
   const lock = LockService.getScriptLock(); lock.waitLock(LOCK_WAIT);
-  let id;
-  try { id = nextId_(); } finally { lock.releaseLock(); }
-  {
+  try {
     const now = stamp_(new Date());
+    const ex = unitItem_(sector, unit, item);
+    if (ex) {
+      const sh = entriesSheet_(), after = ex.qty + qty;
+      sh.getRange(ex.row, EC['الكمية'] + 1).setValue(String(after));
+      if (notes) sh.getRange(ex.row, EC['ملاحظات فرد الأمن'] + 1).setValue(clean_(ex.notes ? ex.notes + ' | ' + notes : notes, 1000));
+      sh.getRange(ex.row, EC['آخر تعديل'] + 1).setValue(u.username + ' ' + now);
+      // «إضافة كمية» حقل لوحده في سجل التعديلات (مش «الكمية»)، علشان ما يتحسبش تعديل غلط في التقارير
+      editsSheet_().appendRow(["'" + now, u.username, ex.id, 'إضافة كمية', String(ex.qty), String(after) + ' (+' + qty + ')']);
+      entriesChanged_();
+      return { id: ex.id, merged: true, before: ex.qty, added: qty, after: after };
+    }
+    const id = nextId_();
     const row = new Array(E_HEADERS.length).fill('');
     row[EC['رقم القيد']] = id; row[EC['رقم الوحدة']] = unit; row[EC['القطاع']] = sector; row[EC['الصنف']] = item; row[EC['الكمية']] = String(qty);
-    row[EC['ملاحظات فرد الأمن']] = clean_(d.notes, 1000); row[EC['فرد الأمن']] = u.name; row[EC['حساب فرد الأمن']] = u.username;
+    row[EC['ملاحظات فرد الأمن']] = notes; row[EC['فرد الأمن']] = u.name; row[EC['حساب فرد الأمن']] = u.username;
     // مشرف الأمن هو اللي بيسجّل، فالقيد بيتعتمد ويدخل المرور الدوري على طول.
     row[EC['تاريخ الحصر']] = "'" + now; row[EC['حالة المشرف']] = SUP.approved; row[EC['المشرف']] = u.name; row[EC['تاريخ المراجعة']] = "'" + now;
     row[EC['حالة المطابقة']] = HO.done; row[EC['تاريخ المطابقة']] = "'" + now;
-    entriesSheet_().appendRow(row);   // appendRow آمنة لو اتنين كتبوا في نفس اللحظة: كل واحد بياخد صف لوحده
+    entriesSheet_().appendRow(row);
     entriesChanged_();
     return { id: id };
-  }
+  } finally { lock.releaseLock(); }
+}
+
+/** القيد اللي عليه الصنف ده في الوحدة دي (غير الممسوح). لو فيه أكتر من واحد (تكرار قديم) بيرجّع الأقدم. */
+function unitItem_(sector, unit, item, exceptId) {
+  const sh = entriesSheet_(), last = sh.getLastRow();
+  if (last < 2) return null;
+  const U = String(unit).trim().toUpperCase();
+  let hit = null;
+  sh.getRange(2, EC['رقم الوحدة'] + 1, last - 1, 1).createTextFinder(String(unit).trim()).matchEntireCell(true).findAll().forEach(function (c) {
+    if (hit && hit.row < c.getRow()) return;
+    const r = sh.getRange(c.getRow(), 1, 1, E_HEADERS.length).getValues()[0].map(fmt_);
+    if (!liveRow_(r) || String(r[EC['القطاع']]).trim() !== sector || String(r[EC['رقم الوحدة']]).trim().toUpperCase() !== U) return;
+    if (String(r[EC['الصنف']]).trim() !== item || String(r[EC['رقم القيد']]) === String(exceptId || '')) return;
+    hit = rowToEntry_(r, c.getRow());
+  });
+  return hit;
 }
 
 /** آخر قيود مشرف الأمن ده. */
@@ -1462,6 +1490,10 @@ function updateEntry(token, id, d) {
     mustScope_(u, next['القطاع']);
     if (next['رقم الوحدة'] !== e.unit || next['القطاع'] !== e.sector) mustUnit_(next['رقم الوحدة'], next['القطاع']);
     if (next['الصنف'] !== e.item && l.items.indexOf(next['الصنف']) < 0) throw new Error('اختار الصنف.');
+    if (next['الصنف'] !== e.item || next['رقم الوحدة'] !== e.unit || next['القطاع'] !== e.sector) {
+      const dup = unitItem_(next['القطاع'], next['رقم الوحدة'], next['الصنف'], e.id);
+      if (dup) throw new Error('«' + next['الصنف'] + '» متسجل قبل كده في الوحدة دي (' + dup.id + ') بكمية ' + dup.qty + '. عدّل الكمية عليه وامسح القيد ده.');
+    }
     if ([SUP.pending, SUP.approved, SUP.rejected].indexOf(next['حالة المشرف']) < 0) throw new Error('حالة المشرف غير صحيحة.');
     if ([HO.waiting, HO.done, HO.none].indexOf(next['حالة المطابقة']) < 0) throw new Error('حالة المطابقة غير صحيحة.');
     if (['', 'مفقود', 'تالف'].indexOf(next['الحالة الميدانية']) < 0) throw new Error('الحالة الميدانية غير صحيحة.');

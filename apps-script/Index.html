@@ -777,7 +777,7 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
     if(!d.item){ $("#aMsg").textContent = "اختار الصنف."; return; }
     var b = $("#aSave"); busy(b, true, "بيسجّل…"); $("#aMsg").textContent = "";
     run("addEntry", TOKEN, d).then(function(r){
-      toast("اتسجل الحصر (" + r.id + ") ودخل المرور الدوري.");
+      toast(r.merged ? "«" + d.item + "» كان متسجل في الوحدة دي بكمية " + r.before + "، اتضاف عليه " + r.added + " وبقى " + r.after + " (" + r.id + ")." : "اتسجل الحصر (" + r.id + ") ودخل المرور الدوري.");
       var dm = SEC_DONE[d.sector], k = String(d.unit).toUpperCase();
       if(dm && !dm[k]){ dm[k] = [{ guardUser: B.me && B.me.username, guardName: B.me && B.me.name }]; var sel = $("#aUnitSel"); if(!sel.hidden) fillUnits(sel, sel._all || [], d.unit); }
       $("#aItem").value = ""; $("#aItem")._sync(); $("#aQty").value = 1; $("#aNotes").value = "";
