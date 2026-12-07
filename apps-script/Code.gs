@@ -919,9 +919,12 @@ function addEntry(token, d) {
   // نفس الضغطة لو وصلت مرتين (إعادة محاولة بعد ما السيرفر يكون سجّلها فعلًا) ما تتسجلش تاني ولا تضيف الكمية مرتين
   const rc = CacheService.getScriptCache(), rk = /^[\w-]{8,60}$/.test(String(d.req || '')) ? 'req|' + d.req : '';
   if (rk) { const done = rc.get(rk); if (done) return JSON.parse(done); }
-  return addEntryLocked_(u, sector, unit, item, qty, notes, rk);
+  const mode = d.mode === 'add' || d.mode === 'set' ? d.mode : '';
+  return addEntryLocked_(u, sector, unit, item, qty, notes, rk, mode);
 }
-function addEntryLocked_(u, sector, unit, item, qty, notes, rk) {
+// mode: '' = لو الصنف موجود في الوحدة ما نكتبش حاجة ونرجّع للمشرف يختار ·
+//       'add' = الكمية تتضاف على الموجود · 'set' = الكمية دي هي الكمية كلها (لو كان ناسي إنه سجّله)
+function addEntryLocked_(u, sector, unit, item, qty, notes, rk, mode) {
   const rc = CacheService.getScriptCache();
   const remember = function (res) { if (rk) rc.put(rk, JSON.stringify(res), 3600); return res; };
   // بنود كل وحدة موحّدة: لو نفس الصنف متسجل في نفس الوحدة، الكمية بتتضاف عليه بدل قيد جديد.
@@ -932,15 +935,18 @@ function addEntryLocked_(u, sector, unit, item, qty, notes, rk) {
     if (rk) { const done = rc.get(rk); if (done) return JSON.parse(done); }
     const now = stamp_(new Date());
     const ex = unitItem_(sector, unit, item);
+    if (ex && !mode) return { exists: true, id: ex.id, qty: ex.qty, by: ex.guardName, date: String(ex.guardDate).slice(0, 10) };
     if (ex) {
-      const sh = entriesSheet_(), after = ex.qty + qty;
+      const sh = entriesSheet_(), after = mode === 'set' ? qty : ex.qty + qty;
       sh.getRange(ex.row, EC['الكمية'] + 1).setValue(String(after));
       if (notes) sh.getRange(ex.row, EC['ملاحظات فرد الأمن'] + 1).setValue(clean_(ex.notes ? ex.notes + ' | ' + notes : notes, 1000));
       sh.getRange(ex.row, EC['آخر تعديل'] + 1).setValue(u.username + ' ' + now);
       // «إضافة كمية» حقل لوحده في سجل التعديلات (مش «الكمية»)، علشان ما يتحسبش تعديل غلط في التقارير
-      editsSheet_().appendRow(["'" + now, u.username, ex.id, 'إضافة كمية', String(ex.qty), String(after) + ' (+' + qty + ')']);
+      editsSheet_().appendRow(mode === 'set'
+        ? ["'" + now, u.username, ex.id, 'تصحيح كمية', String(ex.qty), String(after)]
+        : ["'" + now, u.username, ex.id, 'إضافة كمية', String(ex.qty), String(after) + ' (+' + qty + ')']);
       entriesChanged_();
-      return remember({ id: ex.id, merged: true, before: ex.qty, added: qty, after: after });
+      return remember({ id: ex.id, merged: true, mode: mode, before: ex.qty, added: qty, after: after });
     }
     const id = nextId_();
     const row = new Array(E_HEADERS.length).fill('');

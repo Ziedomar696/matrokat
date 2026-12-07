@@ -266,11 +266,12 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
         <select id="aUnitSel" dir="ltr" hidden></select>
         <input id="aUnit" placeholder="مثال: REZZO-014" dir="ltr" style="text-align:right" autocapitalize="characters">
       </label>
-      <label class="f">الصنف<select id="aItem" data-q="اكتب أول حرف من الصنف…"></select></label>
+      <label class="f">الصنف<select id="aItem" data-q="اكتب أول حرف من الصنف…"></select><span class="hint" id="aItemWarn" hidden style="color:var(--amber);font-weight:600"></span></label>
       <label class="f">الكمية<input id="aQty" type="number" min="1" value="1" inputmode="numeric"></label>
       <label class="f wide">ملاحظات<textarea id="aNotes" placeholder="الحالة، اللون، المكان جوه الوحدة…"></textarea></label>
       <div class="actions wide"><button class="primary" id="aSave">تسجيل الحصر</button></div>
       <div class="status err wide" id="aMsg"></div>
+      <div class="wide" id="aDup" hidden></div>
     </form>
     <div id="aUnitItems"></div>
   </section>
@@ -772,22 +773,65 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
   });
   $("#aSector").addEventListener("change", function(){ unitPicker("a", this.value, ""); });
   $("#aUnitSel").addEventListener("change", function(){ $("#aUnit").value = this.value; drawUnitItems(); });
+  // الصنف ده متسجل قبل كده في الوحدة؟ (من البنود اللي ظاهرة تحت الفورم)
+  var UI_LIST = [];
+  function existingItem(item){ item = String(item || "").trim(); return UI_LIST.filter(function(e){ return String(e.item).trim() === item; })[0] || null; }
+  function existInfo(x){ return { id: x.id, qty: Number(x.qty) || 0, by: x.guardName || x.by || "", date: String(x.guardDate || x.date || "").slice(0, 10) }; }
+  function itemWarn(){
+    var w = $("#aItemWarn"), x = existingItem($("#aItem").value);
+    if(!x){ w.hidden = true; w.textContent = ""; return; }
+    var i = existInfo(x);
+    w.hidden = false; w.textContent = "⚠ «" + x.item + "» متسجل قبل كده في الوحدة دي بكمية " + i.qty + " (سجّله: " + i.by + " · " + i.date + ").";
+  }
+  $("#aItem").addEventListener("change", function(){ itemWarn(); $("#aDup").hidden = true; });
+  // صنف موجود: المشرف لازم يختار يضيف على الموجود ولا الكمية دي هي الكمية كلها (لو كان ناسي إنه سجّله)
+  function askDup(d, info){
+    var q = Number(d.qty) || 0, box = $("#aDup");
+    box.innerHTML = '<div class="ucard late"><div class="uh"><div><div class="u">⚠ «'+esc(d.item)+'» متسجل قبل كده في الوحدة دي بكمية <span class="num">'+info.qty+'</span></div>' +
+      '<div class="m"><span>سجّله: '+esc(info.by)+'</span><span class="num">'+esc(info.date)+'</span><span class="num">'+esc(info.id)+'</span></div></div></div>' +
+      '<p class="hint" style="margin:0">إنت كاتب كمية <b class="num">'+q+'</b>. تحب إيه؟</p>' +
+      '<div class="actions"><button class="sm ok" type="button" data-dup="add">➕ أضيف على الموجود (يبقى <span class="num">'+(info.qty + q)+'</span>)</button>' +
+      '<button class="sm warn" type="button" data-dup="set">✏️ دي الكمية كلها (تبقى <span class="num">'+q+'</span>)</button>' +
+      '<button class="sm ghost" type="button" data-dup="cancel">إلغاء</button></div></div>';
+    box.hidden = false;
+    box._d = d;
+    box.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+  $("#aDup").addEventListener("click", function(e){
+    var b = e.target.closest("button[data-dup]"); if(!b) return;
+    var box = $("#aDup"), d = box._d, m = b.getAttribute("data-dup");
+    box.hidden = true; box.innerHTML = "";
+    if(m === "cancel" || !d) return;
+    d.mode = m; d.req = newReq();
+    saveEntry(d);
+  });
+  function newReq(){ return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10); }
   $("#addForm").addEventListener("submit", function(e){
     e.preventDefault();
     // رقم مميز للضغطة دي: لو البرنامج أعاد المحاولة لوحده والسيرفر كان سجّلها فعلًا، ما تتسجلش مرتين
-    var d = { unit: unitValue("a"), sector: $("#aSector").value, item: $("#aItem").value, qty: $("#aQty").value, notes: $("#aNotes").value.trim(), req: Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10) };
+    var d = { unit: unitValue("a"), sector: $("#aSector").value, item: $("#aItem").value, qty: $("#aQty").value, notes: $("#aNotes").value.trim(), req: newReq() };
     if(!d.sector){ $("#aMsg").textContent = "اختار القطاع."; return; }
     if(!d.unit){ $("#aMsg").textContent = "اختار الوحدة."; return; }
     if(!d.item){ $("#aMsg").textContent = "اختار الصنف."; return; }
+    $("#aMsg").textContent = "";
+    var x = existingItem(d.item);
+    if(x){ askDup(d, existInfo(x)); return; }
+    saveEntry(d);
+  });
+  function saveEntry(d){
     var b = $("#aSave"); busy(b, true, "بيسجّل…"); $("#aMsg").textContent = "";
     run("addEntry", TOKEN, d).then(function(r){
-      toast(r.merged ? "«" + d.item + "» كان متسجل في الوحدة دي بكمية " + r.before + "، اتضاف عليه " + r.added + " وبقى " + r.after + " (" + r.id + ")." : "اتسجل الحصر (" + r.id + ") ودخل المرور الدوري.");
+      // السيرفر لقى الصنف موجود (مكانش ظاهر عندنا): نسأل المشرف الأول
+      if(r.exists){ askDup(d, existInfo(r)); return; }
+      toast(!r.merged ? "اتسجل الحصر (" + r.id + ") ودخل المرور الدوري." :
+        r.mode === "set" ? "اتعدّلت كمية «" + d.item + "» من " + r.before + " لـ " + r.after + " (" + r.id + ")." :
+        "اتضاف " + r.added + " على «" + d.item + "» وبقى " + r.after + " (" + r.id + ").");
       var dm = SEC_DONE[d.sector], k = String(d.unit).toUpperCase();
       if(dm && !dm[k]){ dm[k] = [{ guardUser: B.me && B.me.username, guardName: B.me && B.me.name }]; var sel = $("#aUnitSel"); if(!sel.hidden) fillUnits(sel, sel._all || [], d.unit); }
-      $("#aItem").value = ""; $("#aItem")._sync(); $("#aQty").value = 1; $("#aNotes").value = "";
+      $("#aItem").value = ""; $("#aItem")._sync(); $("#aQty").value = 1; $("#aNotes").value = ""; itemWarn();
       drawUnitItems();
     }).catch(function(err){ $("#aMsg").textContent = errMsg(err); }).then(function(){ busy(b, false, "تسجيل الحصر"); });
-  });
+  }
 
   // بنود الوحدة اللي بتسجّلها دلوقتي، متجمّعة تحت الفورم
   var uiT = null;
@@ -797,11 +841,13 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
   function whoList(items){ var n = []; items.forEach(function(e){ var w = isMine(e) ? 'أنا' : (e.guardName || e.guardUser || ''); if(n.indexOf(w) < 0) n.push(w); }); return n; }
   function drawUnitItems(){
     var unit = unitValue("a"), sec = $("#aSector").value, box = $("#aUnitItems");
-    if(!unit || !sec){ box.innerHTML = ""; return; }
+    if(!unit || !sec){ box.innerHTML = ""; UI_LIST = []; itemWarn(); return; }
     var k = unitKey({ unit: unit, sector: sec });
+    UI_LIST = []; itemWarn(); $("#aDup").hidden = true;
     run("unitEntries", TOKEN, sec, unit).then(function(r){ var list = r.list || [];
       if(unitKey({ unit: unitValue("a"), sector: $("#aSector").value }) !== k) return;
       var g = { unit: unit, sector: sec, items: list.filter(function(e){ return unitKey(e) === k; }) };
+      UI_LIST = g.items; itemWarn();
       box.innerHTML = g.items.length ? '<div class="ucard"><div class="uh"><div><div class="u">🏠 الوحدة دي اتسجلت قبل كده <span class="num">'+esc(unit)+'</span></div><div class="m"><span>'+bd(sec)+'</span><span>'+unitSummary(g)+'</span><span>سجّلها: '+esc(whoList(g.items).join(' و '))+'</span></div></div></div>' +
         g.items.map(itemCard).join("") + '</div>' : "";
     }).catch(function(){});
