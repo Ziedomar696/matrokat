@@ -791,20 +791,32 @@ function liveRow_(r) { return r[EC['رقم القيد']] && !String(r[EC['محذ
 
 /** كل القيود (غير الممسوحة)، الأحدث الأول. */
 function entries_() { return memo_('entries', entriesRaw_); }
-// السرعة: قراية شيت القيود كله (عشرات الآلاف من السطور) بتاخد ثواني. فبنحفظ نسخة مضغوطة منه في الكاش
-// بتتجدد لوحدها بعد أي تسجيل/تعديل/مسح/مرور (E_VER)، أو لو عدد السطور اتغيّر، أو بعد ١٠ دقايق (لو حد عدّل في الشيت بإيده).
+// السرعة: قراية شيت القيود كله (عشرات الآلاف من السطور) بتاخد ثواني، ولو اتعملت مع كل طلب بتملّى أماكن السيرفر
+// (حد ~٣٠ طلب شغالين في نفس اللحظة) فالتسجيل يترفض. فبنحفظ نسخة مضغوطة منه في الكاش:
+// - أي تسجيل/تعديل/مسح/مرور بيعلّم إن النسخة قدمت (E_VER) من غير ما يمسحها.
+// - النسخة القديمة بتفضل تتستخدم لحد دقيقة من وقت ما اتعملت، وبعدها طلب واحد بس بيقرا الشيت ويجددها،
+//   والباقيين بيستخدموا القديمة لحد ما يخلص. يعني أقصى حاجة قراية كاملة واحدة في الدقيقة.
+// - التسجيل والمرور والتعديل وبنود الوحدة بيقروا ويكتبوا في الشيت مباشرة، فمش بيتأثروا بالتأخير ده.
+const ENTRIES_FRESH_MS = 60000;
 function entriesRaw_() {
-  const sh = entriesSheet_(), tag = (PropertiesService.getScriptProperties().getProperty('E_VER') || '0') + '|' + sh.getLastRow();
-  let rows = cacheGetBig_('erows', tag);
+  const ver = PropertiesService.getScriptProperties().getProperty('E_VER') || '0';
+  const c = CacheService.getScriptCache();
+  let meta = null; try { meta = JSON.parse(c.get('erows|meta') || 'null'); } catch (e) {}
+  let rows = null;
+  const fresh = meta && (meta.tag === ver || Date.now() - (meta.at || 0) < ENTRIES_FRESH_MS);
+  const busyBuild = !fresh && meta && c.get('erows|building');
+  if (fresh || busyBuild) rows = cacheGetBig_('erows', meta.tag);
   if (!rows) {
+    c.put('erows|building', '1', 60);
     rows = [];
-    const all = values_(sh, E_HEADERS.length);
+    const all = values_(entriesSheet_(), E_HEADERS.length);
     for (let i = all.length - 1; i >= 0; i--) if (liveRow_(all[i])) rows.push([i + 2].concat(all[i]));
-    cachePutBig_('erows', tag, rows);
+    cachePutBig_('erows', ver, rows);
+    c.remove('erows|building');
   }
   return rows.map(function (r) { return rowToEntry_(r.slice(1), r[0]); });
 }
-/** بعد أي كتابة في شيت القيود: النسخة اللي في الكاش تتجدد. */
+/** بعد أي كتابة في شيت القيود: بنعلّم إن النسخة اللي في الكاش قدمت (بتتجدد خلال دقيقة). */
 function entriesChanged_() {
   PropertiesService.getScriptProperties().setProperty('E_VER', String(Date.now()) + Math.floor(Math.random() * 1000));
   forget_('entries');
@@ -815,8 +827,8 @@ function cachePutBig_(name, tag, data) {
     const b64 = Utilities.base64Encode(Utilities.gzip(Utilities.newBlob(JSON.stringify(data), 'application/json')).getBytes());
     const n = Math.ceil(b64.length / BIG_CHUNK), obj = {};
     for (let i = 0; i < n; i++) obj[name + '|' + i] = b64.substr(i * BIG_CHUNK, BIG_CHUNK);
-    obj[name + '|meta'] = JSON.stringify({ tag: tag, n: n });
-    CacheService.getScriptCache().putAll(obj, 600);
+    obj[name + '|meta'] = JSON.stringify({ tag: tag, n: n, at: Date.now() });
+    CacheService.getScriptCache().putAll(obj, 21600);   // ٦ ساعات: فيه دايمًا نسخة (ولو قديمة شوية) بدل ما الكل يقرا الشيت مع بعض
   } catch (e) {}
 }
 function cacheGetBig_(name, tag) {
@@ -904,10 +916,20 @@ function addEntry(token, d) {
   if (!(qty >= 1 && qty <= 9999)) throw new Error('اكتب الكمية (رقم من ١ أو أكتر).');
   mustUnit_(unit, sector);
   const notes = clean_(d.notes, 1000);
+  // نفس الضغطة لو وصلت مرتين (إعادة محاولة بعد ما السيرفر يكون سجّلها فعلًا) ما تتسجلش تاني ولا تضيف الكمية مرتين
+  const rc = CacheService.getScriptCache(), rk = /^[\w-]{8,60}$/.test(String(d.req || '')) ? 'req|' + d.req : '';
+  if (rk) { const done = rc.get(rk); if (done) return JSON.parse(done); }
+  return addEntryLocked_(u, sector, unit, item, qty, notes, rk);
+}
+function addEntryLocked_(u, sector, unit, item, qty, notes, rk) {
+  const rc = CacheService.getScriptCache();
+  const remember = function (res) { if (rk) rc.put(rk, JSON.stringify(res), 3600); return res; };
   // بنود كل وحدة موحّدة: لو نفس الصنف متسجل في نفس الوحدة، الكمية بتتضاف عليه بدل قيد جديد.
   // البحث + الكتابة جوه القفل علشان مشرفين اتنين ما يسجّلوش نفس البند في نفس اللحظة كقيدين (البحث على الوحدة بس، فهو سريع).
   const lock = LockService.getScriptLock(); lock.waitLock(LOCK_WAIT);
   try {
+    // تاني مرة نتأكد جوه القفل: لو المحاولة الأولى لسه خالصة، نرجّع نتيجتها
+    if (rk) { const done = rc.get(rk); if (done) return JSON.parse(done); }
     const now = stamp_(new Date());
     const ex = unitItem_(sector, unit, item);
     if (ex) {
@@ -918,7 +940,7 @@ function addEntry(token, d) {
       // «إضافة كمية» حقل لوحده في سجل التعديلات (مش «الكمية»)، علشان ما يتحسبش تعديل غلط في التقارير
       editsSheet_().appendRow(["'" + now, u.username, ex.id, 'إضافة كمية', String(ex.qty), String(after) + ' (+' + qty + ')']);
       entriesChanged_();
-      return { id: ex.id, merged: true, before: ex.qty, added: qty, after: after };
+      return remember({ id: ex.id, merged: true, before: ex.qty, added: qty, after: after });
     }
     const id = nextId_();
     const row = new Array(E_HEADERS.length).fill('');
@@ -929,7 +951,7 @@ function addEntry(token, d) {
     row[EC['حالة المطابقة']] = HO.done; row[EC['تاريخ المطابقة']] = "'" + now;
     entriesSheet_().appendRow(row);
     entriesChanged_();
-    return { id: id };
+    return remember({ id: id });
   } finally { lock.releaseLock(); }
 }
 
@@ -1253,6 +1275,11 @@ function patrolList(token, sector, unit, mineOnly) {
   return list.slice(0, 1500);
 }
 
+/** تاب المرور في طلب واحد بدل ٣ (كلهم بيستخدموا نفس قراية القيود جوه الطلب). */
+function patrolBundle(token, sector, unit, mineOnly, withSchedule) {
+  return { list: patrolList(token, sector, unit, mineOnly), locks: patrolLocks(token), sched: withSchedule ? mySchedule(token) : null };
+}
+
 // المرور من غير قفل: السطر في شيت المرور بيتضاف بـ appendRow (آمنة لو اتنين كتبوا في نفس اللحظة)،
 // والخانات اللي بتتكتب في صف البند نفسه (رقم الصف ثابت لأن المسح بيعلّم بس، مش بيشيل الصف).
 function patrol(token, id, status, action) {
@@ -1446,7 +1473,7 @@ function getEntry(token, id) {
     edits = esh.getLastRow() < 2 ? [] : esh.getRange(2, 3, esh.getLastRow() - 1, 1).createTextFinder(e.id).matchEntireCell(true).findAll()
       .map(function (c) { const r = esh.getRange(c.getRow(), 1, 1, L_HEADERS.length).getValues()[0].map(fmt_); return { at: r[0], by: r[1], field: r[3], from: r[4], to: r[5] }; }).reverse();
   }
-  const cams = camMap_();
+  const cams = camMapUnit_(e.unit);   // لقطات زيارات الوحدة دي بس، مش شيت اللقطات كله
   checks = checks.map(function (c) { return withCam_(c, c.date, c.unit, c.user, cams); });
   return { entry: withCam_(clientEntry_(e), e.guardDate, e.unit, e.guardUser, cams), checks: checks, edits: edits };
 }
@@ -1565,6 +1592,16 @@ function camMap_() {
   values_(visitsSheet_(), V_HEADERS.length).forEach(function (r, i) {
     const id = String(r[7] || '').trim();
     if (r[0] && id) out[String(r[0])] = { row: i + 2, id: id, by: String(r[8] || ''), at: String(r[9] || ''), note: String(r[10] || '') };
+  });
+  return out;
+}
+/** لقطات زيارات وحدة واحدة: بحث في عمود «الوحدة» بشيت اللقطات بدل قرايته كله. */
+function camMapUnit_(unit) {
+  const out = {}, sh = visitsSheet_(), last = sh.getLastRow();
+  if (last < 2 || !String(unit || '').trim()) return out;
+  sh.getRange(2, 3, last - 1, 1).createTextFinder(String(unit).trim()).matchEntireCell(true).findAll().forEach(function (c) {
+    const r = sh.getRange(c.getRow(), 1, 1, V_HEADERS.length).getValues()[0].map(fmt_), id = String(r[7] || '').trim();
+    if (r[0] && id) out[String(r[0])] = { row: c.getRow(), id: id, by: String(r[8] || ''), at: String(r[9] || ''), note: String(r[10] || '') };
   });
   return out;
 }

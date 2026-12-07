@@ -557,6 +557,8 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
   var TOKEN = store.get("mt.token"), B = null;
 
   // ---------- server (retries when Google is busy) ----------
+  // العمليات اللي المشرف مستني نتيجتها: بيظهرله إن البرنامج بيعيد المحاولة لوحده
+  var RETRY_FNS = { addEntry: 1, patrol: 1, patrolMany: 1, updateEntry: 1, deleteEntry: 1, markEmpty: 1, saveCctv: 1, addAudit: 1 };
   function run(fn){
     var args = Array.prototype.slice.call(arguments, 1);
     // «مشغول»: قفل الكتابة أو ضغط على جوجل (بالإنجليزي أو بالعربي حسب لغة الموبايل) → نعيد المحاولة لوحدنا
@@ -565,7 +567,8 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
       return new Promise(function(res, rej){
         var r = google.script.run.withSuccessHandler(res).withFailureHandler(function(e){
           var m = (e && e.message) || String(e || "");
-          if(n < 5 && busy.test(m)) setTimeout(function(){ attempt(n + 1).then(res, rej); }, 1500 * n + Math.random() * 2000);
+          // السيرفر مزحوم: نستنى أطول بين كل محاولة (٣ ← ٦ ← ١٠ ← ١٥ ثانية) ومع فرق عشوائي، علشان المحاولات بتاعة كل الموبايلات ما تتجمعش في نفس اللحظة وتزوّد الزحمة
+          if(n < 5 && busy.test(m)){ if(RETRY_FNS[fn]) toast("السيرفر مزحوم… بيحاول تاني لوحده (" + n + " من 4). متدوسش تاني."); setTimeout(function(){ attempt(n + 1).then(res, rej); }, [0, 3000, 6000, 10000, 15000][n] + Math.random() * 3000); }
           else rej(busy.test(m) ? new Error("البرنامج مشغول دلوقتي علشان فيه تسجيلات كتير في نفس الوقت. استنى ثواني ودوس تاني — البيانات اللي كتبتها لسه موجودة.") : e);
         });
         r[fn].apply(r, args);
@@ -771,7 +774,8 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
   $("#aUnitSel").addEventListener("change", function(){ $("#aUnit").value = this.value; drawUnitItems(); });
   $("#addForm").addEventListener("submit", function(e){
     e.preventDefault();
-    var d = { unit: unitValue("a"), sector: $("#aSector").value, item: $("#aItem").value, qty: $("#aQty").value, notes: $("#aNotes").value.trim() };
+    // رقم مميز للضغطة دي: لو البرنامج أعاد المحاولة لوحده والسيرفر كان سجّلها فعلًا، ما تتسجلش مرتين
+    var d = { unit: unitValue("a"), sector: $("#aSector").value, item: $("#aItem").value, qty: $("#aQty").value, notes: $("#aNotes").value.trim(), req: Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10) };
     if(!d.sector){ $("#aMsg").textContent = "اختار القطاع."; return; }
     if(!d.unit){ $("#aMsg").textContent = "اختار الوحدة."; return; }
     if(!d.item){ $("#aMsg").textContent = "اختار الصنف."; return; }
@@ -988,7 +992,8 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
     $("#schCard").nextElementSibling.hidden = !B.can.patrol; $("#pMineCard").hidden = !B.can.patrol; $("#evCard").hidden = !B.can.events;
     $("#schCard").hidden = !(B.can.patrol && B.can.add);
     $("#wkCard").hidden = !(B.me.role === "admin" || B.can.dash || B.can.units);
-    if(!$("#schCard").hidden) loadSchedule();
+    // الجدول بييجي مع قايمة المرور في نفس الطلب، ولو القايمة مش هتتحمّل يتجاب لوحده
+    if(!$("#schCard").hidden && !(B.can.patrol && ($("#pSector").value || (B.can.add && $("#pMineOnly").checked)))) loadSchedule();
     if(!$("#wkCard").hidden){ if(!$("#wkSector").options.length) options($("#wkSector"), B.sectors, null); loadWeek(); }
     if(B.can.patrol) loadPatrolMine();
     if(B.can.events) loadEvents();
@@ -1007,7 +1012,9 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
   function schSet(){ var m = {}; (SCH && SCH.sectors || []).forEach(function(x){ x.units.forEach(function(u){ m[x.sector + "|" + u.toUpperCase()] = 1; }); }); return m; }
   function loadSchedule(){
     $("#schBody").innerHTML = '<div class="empty">بيحمّل…</div>';
-    return run("mySchedule", TOKEN).then(function(r){
+    return run("mySchedule", TOKEN).then(drawSchedule).catch(function(err){ $("#schBody").innerHTML = '<div class="status err">'+esc(errMsg(err))+'</div>'; });
+  }
+  function drawSchedule(r){
       SCH = r;
       $("#schShift").textContent = "وردية " + r.shiftLabel + " · " + r.dayName + " " + r.day.slice(8, 10) + "/" + r.day.slice(5, 7);
       $("#schHint").textContent = (r.fromUser ? "" : "الوردية متحددة حسب الساعة (الإدارة تقدر تحدد وردية حسابك). ") + "دي الوحدات المطلوب تمر عليها في ورديتك النهارده. الأخضر = اتعمل عليها مرور في الوردية دي.";
@@ -1016,7 +1023,13 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
         return '<div class="schsec"><div><b>'+bd(x.sector)+'</b> <span class="hint">· اتعمل <b class="num">'+x.done.length+'</b> من <span class="num">'+x.units.length+'</span> وحدة</span>'+(x.open ? "" : ' <span class="pill p-amber">🔒 المرور مقفول</span>')+'</div>' +
           (x.units.length ? '<div class="ulist">' + x.units.map(function(u){ return '<button type="button" class="'+(done[u.toUpperCase()] ? "done" : "")+'" data-schu="'+esc(u)+'" data-schs="'+esc(x.sector)+'">'+(done[u.toUpperCase()] ? "✓ " : "")+esc(u)+'</button>'; }).join("") + '</div>' : '<div class="hint">مفيش وحدات عليك النهارده في القطاع ده.</div>') + '</div>';
       }).join("") : '<div class="empty">مفيش قطاعات على حسابك.</div>';
-    }).catch(function(err){ $("#schBody").innerHTML = '<div class="status err">'+esc(errMsg(err))+'</div>'; });
+  }
+  // بعد المرور: الوحدة بتتعلّم خضرا في الجدول على طول من غير ما نطلب الجدول كله تاني من السيرفر
+  function markSchDone(sector, unit){
+    if(!SCH || $("#schCard").hidden) return;
+    var U = String(unit).toUpperCase();
+    SCH.sectors.forEach(function(x){ if(x.sector !== sector) return; if(x.units.some(function(u){ return u.toUpperCase() === U; }) && !x.done.some(function(u){ return u.toUpperCase() === U; })) x.done.push(unit); });
+    drawSchedule(SCH);
   }
   $("#schBody").addEventListener("click", function(e){
     var b = e.target.closest("button[data-schu]"); if(!b) return;
@@ -1040,12 +1053,17 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
     var sec = $("#pSector").value, s = $("#pStatus"), mineOnly = B.can.add && $("#pMineOnly").checked;
     if(!sec && !mineOnly){ $("#pList").innerHTML = '<div class="empty">اختار القطاع الأول لعرض عناصر المرور الخاصة بيه.</div>'; return; }
     store.set("mt.psector", sec); s.className = "status"; s.innerHTML = '<span class="spin"></span>';
-    Promise.all([run("patrolList", TOKEN, sec, $("#pUnit").value.trim(), mineOnly), run("patrolLocks", TOKEN)]).then(function(rr){
-      var list = rr[0], lk = rr[1] || {}, locked = (lk.sectors || []).filter(function(p){ return !p.open && (!sec || p.sector === sec); });
+    var withSch = !$("#schCard").hidden;
+    if(withSch && !SCH) $("#schBody").innerHTML = '<div class="empty">بيحمّل…</div>';
+    // طلب واحد: القايمة + حالة القطاعات + جدولي (بدل ٣ طلبات كل واحد بيقرا القيود كلها)
+    run("patrolBundle", TOKEN, sec, $("#pUnit").value.trim(), mineOnly, withSch).then(function(rb){
+      if(rb.sched) drawSchedule(rb.sched);
+      var list = rb.list, lk = rb.locks || {}, locked = (lk.sectors || []).filter(function(p){ return !p.open && (!sec || p.sector === sec); });
       var lockHtml = locked.length ? locked.map(function(p){
         if(p.why === "closed") return '<div class="ucard late"><div class="uh"><div><div class="u">🔒 المرور الدوري مقفول — '+bd(p.sector)+'</div><div class="m"><span>الإدارة قافلة المرور في القطاع ده دلوقتي، وهيتفتح لما تفتحه.</span></div></div></div></div>';
         return '<div class="ucard late"><div class="uh"><div><div class="u">🔒 المرور الدوري لسه مقفول — '+bd(p.sector)+'</div><div class="m"><span>اتحصر <b class="num">'+p.done+'</b> من <span class="num">'+p.total+'</span> وحدة · فاضل <b class="num">'+p.left+'</b></span><span>بيتفتح لوحده لما كل وحدات القطاع تتحصر</span></div></div>'+(B.can.add ? '<div class="btns"><button class="sm" type="button" data-golft="'+esc(p.sector)+'">الوحدات اللي فاضلة</button></div>' : '')+'</div></div>'; }).join("") : "";
       if(SCH && !$("#schCard").hidden && $("#pSchOnly").checked && !$("#pUnit").value.trim()){ var ss = schSet(); list = list.filter(function(e){ return ss[e.sector + "|" + String(e.unit).toUpperCase()]; }); }
+      PIDX = {}; list.forEach(function(e){ PIDX[e.id] = e; });
       var groups = groupByUnit(list);
       s.textContent = list.length + " عنصر معتمد في " + groups.length + " وحدة" + (SCH && !$("#schCard").hidden && $("#pSchOnly").checked && !$("#pUnit").value.trim() ? " (وحدات جدولك النهارده)" : "");
       if(!list.length && locked.length){ s.textContent = ""; $("#pList").innerHTML = lockHtml; return; }
@@ -1067,7 +1085,7 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
   $("#pGo").addEventListener("click", loadPatrol);
   $("#pSector").addEventListener("change", loadPatrol);
   $("#pMineOnly").addEventListener("change", loadPatrol);
-  var armed = null;
+  var armed = null, PIDX = {};
   $("#pList").addEventListener("click", function(e){
     var gl = e.target.closest("button[data-golft]");
     if(gl){ showView("mine"); $("#mSector").value = gl.getAttribute("data-golft"); MSEG = "left"; loadMine(); return; }
@@ -1080,7 +1098,7 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
       run("patrolMany", TOKEN, ids).then(function(){
         toast("اتسجل المرور على " + ids.length + " بنود ✓");
         var uc = all.closest(".ucard"); ids.forEach(function(id){ var bb = uc.querySelector('button[data-p][data-id="'+id+'"]'); if(bb){ var c = bb.closest(".pcard"); c.classList.remove("late"); c.querySelector(".btns").innerHTML = '<span class="pill p-green">✓ موجود</span>'; } });
-        all.closest(".btns").innerHTML = '<span class="pill p-green">✓ اتسجل المرور</span>'; loadMyPatrols(); if(!$("#schCard").hidden) loadSchedule();
+        all.closest(".btns").innerHTML = '<span class="pill p-green">✓ اتسجل المرور</span>'; loadMyPatrols(); var e0 = PIDX[ids[0]]; if(e0) markSchDone(e0.sector, e0.unit);
       })
         .catch(function(err){ toast(errMsg(err)); loadPatrol(); });
       return;
@@ -1105,7 +1123,7 @@ label.chk{white-space:nowrap;display:flex;align-items:center;gap:6px;font-size:1
       b.closest(".pact").querySelectorAll("button,textarea").forEach(function(x){ x.disabled = true; });
     }
     b.closest(".pcard").querySelectorAll(".btns button").forEach(function(x){ x.disabled = true; });
-    run("patrol", TOKEN, b.getAttribute("data-id"), st, action).then(function(){ if(!$("#schCard").hidden) loadSchedule();
+    run("patrol", TOKEN, b.getAttribute("data-id"), st, action).then(function(){ var e1 = PIDX[b.getAttribute("data-id")]; if(e1) markSchDone(e1.sector, e1.unit);
       toast(st === "موجود" ? "اتسجل المرور ✓" : "اتسجل البلاغ: " + st + ". اتبعت تنبيه للمكتب الرئيسي.");
       var card = b.closest(".pcard"), t = new Date(), hhmm = ("0" + t.getHours()).slice(-2) + ":" + ("0" + t.getMinutes()).slice(-2);
       card.classList.remove("late"); card.classList.toggle("flag", st !== "موجود");
