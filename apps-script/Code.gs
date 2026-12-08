@@ -928,11 +928,9 @@ function addEntryLocked_(u, sector, unit, item, qty, notes, rk, mode) {
   const rc = CacheService.getScriptCache();
   const remember = function (res) { if (rk) rc.put(rk, JSON.stringify(res), 3600); return res; };
   // بنود كل وحدة موحّدة: لو نفس الصنف متسجل في نفس الوحدة، الكمية بتتضاف عليه بدل قيد جديد.
-  // البحث + الكتابة جوه القفل علشان مشرفين اتنين ما يسجّلوش نفس البند في نفس اللحظة كقيدين (البحث على الوحدة بس، فهو سريع).
-  const lock = LockService.getScriptLock(); lock.waitLock(LOCK_WAIT);
-  try {
-    // تاني مرة نتأكد جوه القفل: لو المحاولة الأولى لسه خالصة، نرجّع نتيجتها
-    if (rk) { const done = rc.get(rk); if (done) return JSON.parse(done); }
+  // البحث والكتابة برّه القفل (القفل بيتمسك بس لحظة أخد رقم القيد): البحث في الشيت وهو مزحوم ممكن ياخد ثواني،
+  // ولو اتعمل جوه القفل كل اللي وراه بيستنوا لحد ما يترفضوا (ده اللي كان بيحصل: 45 ثانية وبعدين فشل).
+  {
     const now = stamp_(new Date());
     const ex = unitItem_(sector, unit, item);
     if (ex && !mode) return { exists: true, id: ex.id, qty: ex.qty, by: ex.guardName, date: String(ex.guardDate).slice(0, 10) };
@@ -948,17 +946,19 @@ function addEntryLocked_(u, sector, unit, item, qty, notes, rk, mode) {
       entriesChanged_();
       return remember({ id: ex.id, merged: true, mode: mode, before: ex.qty, added: qty, after: after });
     }
-    const id = nextId_();
+    const lock = LockService.getScriptLock(); lock.waitLock(LOCK_WAIT);
+    let id;
+    try { id = nextId_(); } finally { lock.releaseLock(); }
     const row = new Array(E_HEADERS.length).fill('');
     row[EC['رقم القيد']] = id; row[EC['رقم الوحدة']] = unit; row[EC['القطاع']] = sector; row[EC['الصنف']] = item; row[EC['الكمية']] = String(qty);
     row[EC['ملاحظات فرد الأمن']] = notes; row[EC['فرد الأمن']] = u.name; row[EC['حساب فرد الأمن']] = u.username;
     // مشرف الأمن هو اللي بيسجّل، فالقيد بيتعتمد ويدخل المرور الدوري على طول.
     row[EC['تاريخ الحصر']] = "'" + now; row[EC['حالة المشرف']] = SUP.approved; row[EC['المشرف']] = u.name; row[EC['تاريخ المراجعة']] = "'" + now;
     row[EC['حالة المطابقة']] = HO.done; row[EC['تاريخ المطابقة']] = "'" + now;
-    entriesSheet_().appendRow(row);
+    entriesSheet_().appendRow(row);   // appendRow آمنة لو اتنين كتبوا في نفس اللحظة
     entriesChanged_();
     return remember({ id: id });
-  } finally { lock.releaseLock(); }
+  }
 }
 
 /** القيد اللي عليه الصنف ده في الوحدة دي (غير الممسوح). لو فيه أكتر من واحد (تكرار قديم) بيرجّع الأقدم. */
@@ -1505,8 +1505,8 @@ function updateEntry(token, id, d) {
   forget_('entries');
   const u = auth_(token);
   const l = lists_();
-  const lock = LockService.getScriptLock(); lock.waitLock(LOCK_WAIT);
-  try {
+  // التعديل من غير قفل: كله كتابة في صف القيد نفسه + سطور في سجل التعديلات
+  {
     const e = entry_(id);
     if (!e) throw new Error('القيد ده مش موجود.');
     const full = can_(u, 'edit');
@@ -1543,24 +1543,22 @@ function updateEntry(token, id, d) {
     if (next['حالة المطابقة'] === HO.done && e.hoStatus !== HO.done) sh.getRange(e.row, EC['تاريخ المطابقة'] + 1).setValue("'" + now);
     if (changed) sh.getRange(e.row, EC['آخر تعديل'] + 1).setValue(u.username + ' ' + now);
     entriesChanged_();
-  } finally { lock.releaseLock(); }
+  }
   return getEntry(token, id);
 }
 
+// المسح من غير قفل: بيكتب خانة واحدة في صف القيد نفسه + سطر في سجل التعديلات (appendRow آمنة)
 function deleteEntry(token, id) {
   forget_('entries');
   const u = auth_(token);
-  const lock = LockService.getScriptLock(); lock.waitLock(LOCK_WAIT);
-  try {
-    const e = entry_(id);
-    if (!e) throw new Error('القيد ده مش موجود.');
-    if (!can_(u, 'edit') && e.guardUser !== u.username) throw new Error('مش مسموح لحسابك تمسح القيد ده.');
-    mustScope_(u, e.sector);
-    const now = stamp_(new Date());
-    entriesSheet_().getRange(e.row, EC['محذوف'] + 1).setValue(u.username + ' ' + now);
-    entriesChanged_();
-    editsSheet_().appendRow(["'" + now, u.username, e.id, 'مسح القيد', '', 'محذوف']);
-  } finally { lock.releaseLock(); }
+  const e = entry_(id);
+  if (!e) throw new Error('القيد ده مش موجود.');
+  if (!can_(u, 'edit') && e.guardUser !== u.username) throw new Error('مش مسموح لحسابك تمسح القيد ده.');
+  mustScope_(u, e.sector);
+  const now = stamp_(new Date());
+  entriesSheet_().getRange(e.row, EC['محذوف'] + 1).setValue(u.username + ' ' + now);
+  entriesChanged_();
+  editsSheet_().appendRow(["'" + now, u.username, e.id, 'مسح القيد', '', 'محذوف']);
   return { ok: true };
 }
 
