@@ -1149,8 +1149,8 @@ function saveCctvModes(token, map) {
 }
 
 // ---------------------------------------------------------------- جدول مرور المشرفين
-// وحدات القطاع اللي عليها بنود بتتقسم على ٧ أيام (الأسبوع من السبت). كل وردية (صبح / ليل) بتلف على كل الوحدات
-// في الأسبوع، والليل بيبقى متأخر ٣ أيام عن الصبح فمحدش يمر على نفس الوحدة في نفس اليوم. الترتيب بيتغيّر كل أسبوع.
+// وحدات القطاع اللي عليها بنود بيتمر عليها مرة واحدة في الأسبوع (من السبت للجمعة): تلتين الوحدات لمشرف النهار
+// وتلت لمشرف الليل، وكل نصيب بيتقسم على ٧ أيام. الترتيب والتقسيمة بيتغيّروا كل أسبوع.
 const WEEK_DAYS = ['السبت', 'الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة'];
 function hash32_(str) { let h = 2166136261; for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
 function seededShuffle_(arr, seed) {
@@ -1178,9 +1178,13 @@ function patrolUnits_(sector) {
 /** جدول الأسبوع اللي فيه اليوم ده للقطاع: [{dow, day:[...], night:[...]}] */
 function weekPlan_(sector, day) {
   const wp = weekPos_(day), units = seededShuffle_(patrolUnits_(sector), hash32_(sector + '|' + wp.week));
-  const chunks = [[], [], [], [], [], [], []];
-  units.forEach(function (u, i) { chunks[i % 7].push(u); });
-  return chunks.map(function (c, d) { return { dow: d, day: chunks[d].slice().sort(), night: chunks[(d + 3) % 7].slice().sort() }; });
+  // كل وحدة بيتمر عليها مرة واحدة في الأسبوع: تلتين الوحدات لمشرف النهار وتلت لمشرف الليل، وكل نصيب بيتقسم على ٧ أيام
+  const nDay = Math.round(units.length * 2 / 3);
+  const dayPool = units.slice(0, nDay), nightPool = units.slice(nDay);
+  const dayChunks = [[], [], [], [], [], [], []], nightChunks = [[], [], [], [], [], [], []];
+  dayPool.forEach(function (u, i) { dayChunks[i % 7].push(u); });
+  nightPool.forEach(function (u, i) { nightChunks[(i + 3) % 7].push(u); });   // الليل بيبدأ من يوم مختلف علشان الأيام تتوزن
+  return dayChunks.map(function (c, d) { return { dow: d, day: dayChunks[d].slice().sort(), night: nightChunks[d].slice().sort() }; });
 }
 /** الوردية الحالية ويوم الجدول بتاعها (الليل بعد نص الليل تابع لليوم اللي قبله). */
 function currentShift_(u) {
