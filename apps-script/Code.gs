@@ -28,7 +28,7 @@ const E_HEADERS = ['رقم القيد', 'رقم الوحدة', 'القطاع', '
   'الحالة الميدانية', 'آخر مرور', 'آخر مرور بواسطة', 'آخر تعديل', 'محذوف', 'صورة (Drive ID)'];
 const EC = {}; E_HEADERS.forEach(function (h, i) { EC[h] = i; });
 const P_HEADERS = ['رقم القيد', 'الوحدة', 'القطاع', 'الصنف', 'التاريخ', 'بواسطة', 'الحساب', 'الدور', 'الشركة', 'الحالة', 'الإجراء المتخذ'];
-const A_HEADERS = ['التاريخ', 'مشرف أمن إعمار', 'الحساب', 'القطاع', 'الوحدة', 'التقييم', 'ملاحظات'];
+const A_HEADERS = ['التاريخ', 'مشرف أمن إعمار', 'الحساب', 'القطاع', 'الوحدة', 'التقييم', 'ملاحظات', 'المشرف اللي سجّل', 'عدد البنود'];
 const L_HEADERS = ['التاريخ', 'الحساب', 'رقم القيد', 'الحقل', 'من', 'إلى'];
 const U_HEADERS = ['اسم المستخدم', 'الاسم', 'الدور', 'الشركة', 'نشط', 'آخر دخول', 'تاريخ الإنشاء', 'الإيميل', 'salt', 'hash', 'ver', 'القطاعات', 'الوردية'];
 // ورديات مشرفين الأمن: الصبح من ٨ الصبح لـ ٨ بالليل، والليل من ٨ بالليل لـ ٨ الصبح
@@ -176,6 +176,11 @@ function ensureSheet_(name, headers, init) {
 }
 function entriesSheet_() { return ensureSheet_(ENTRIES_SHEET, E_HEADERS, function (sh) { sh.hideColumns(EC['حساب فرد الأمن'] + 1, 1); sh.hideColumns(EC['صورة (Drive ID)'] + 1, 1); }); }
 function patrolsSheet_() { return ensureSheet_(PATROLS_SHEET, P_HEADERS); }
+// الوحدات اللي المشرف ما قدرش يمر عليها (معلّقة) وسببها
+const HOLDS_SHEET = 'وحدات معلّقة في المرور';
+const H_HEADERS = ['التاريخ', 'الوحدة', 'القطاع', 'السبب', 'ملاحظات', 'بواسطة', 'الحساب', 'الدور', 'الشركة'];
+const HOLD_REASONS = ['وجود المالك أو المفوض', 'الوحدة بها تصريح عمل'];
+function holdsSheet_() { return ensureSheet_(HOLDS_SHEET, H_HEADERS); }
 function auditsSheet_() { return ensureSheet_(AUDITS_SHEET, A_HEADERS); }
 function editsSheet_() { return ensureSheet_(EDITS_SHEET, L_HEADERS); }
 function usersSheet_() { return ensureSheet_(USERS_SHEET, U_HEADERS, function (sh) { sh.hideColumns(9, 3); }); }
@@ -864,7 +869,9 @@ function clientEntry_(e) {
   if (since && base.slice(0, 10) < since) base = since;
   o.daysSince = daysSince_(base);
   // «متأخر عليه مرور» بيتحسب بس في القطاعات اللي المرور فيها شغال (مش مقفول ولا مستني اكتمال الحصر)
-  o.overdue = o.verified && o.daysSince !== null && o.daysSince > overdueDays_() && active;
+  const hold = activeHolds_()[e.sector + '|' + String(e.unit).toUpperCase()];
+  o.held = hold ? hold.reason : '';
+  o.overdue = o.verified && o.daysSince !== null && o.daysSince > overdueDays_() && active && !hold;
   return o;
 }
 /** يوم ما المرور اتفتح في القطاع (yyyy-MM-dd). لو مش متسجل، بيتسجل النهارده أول مرة نلاقي المرور فيه شغال. */
@@ -1038,7 +1045,8 @@ function sectorSummary(token, sector) {
   return {
     units: order.map(function (g) { return { unit: g.unit, n: g.n, qty: g.qty, flags: g.flags, last: g.last,
       users: Object.keys(g.users).map(function (k) { return { user: k, name: g.users[k] }; }) }; }),
-    empty: emptyUnits_().filter(function (x) { return x.sector === sector; }).map(function (x) { return { unit: x.unit, by: x.by, user: x.user, date: x.date }; })
+    empty: emptyUnits_().filter(function (x) { return x.sector === sector; }).map(function (x) { return { unit: x.unit, by: x.by, user: x.user, date: x.date }; }),
+    held: (function () { const h = countHolds_()[sector] || {}; return Object.keys(h).map(function (K) { return h[K]; }); })()
   };
 }
 
@@ -1049,10 +1057,34 @@ function emptyUnits_() { return memo_('empty', function () {
 }); }
 /** {total, done, left}: الوحدة بتتحسب محصورة لو عليها بند أو اتعلّم عليها «مفيش متروكات». */
 // الوحدات المحصورة لكل قطاع (بتتحسب مرة واحدة في الطلب بدل مرة لكل قطاع)
-function doneUnits_() { return memo_('doneUnits', function () {
+function realDoneUnits_() { return memo_('realDone', function () {
   const m = {};
   entries_().forEach(function (e) { (m[e.sector] = m[e.sector] || {})[String(e.unit).toUpperCase()] = 1; });
   emptyUnits_().forEach(function (x) { (m[x.sector] = m[x.sector] || {})[x.unit.toUpperCase()] = 1; });
+  return m;
+}); }
+/** وحدات اتعلّقت وقت الحصر (المالك/المفوض موجود أو فيها تصريح عمل) ولسه محدش سجّل فيها بنود ولا علّمها فاضية.
+ *  {sector: {UNIT: {reason, note, by, at}}} */
+function countHolds_() { return memo_('countHolds', function () {
+  const real = realDoneUnits_(), m = {};
+  const sh = holdsSheet_(), last = sh.getLastRow();
+  if (last < 2) return m;
+  const from = Math.max(2, last - 4999);
+  sh.getRange(from, 1, last - from + 1, H_HEADERS.length).getValues().forEach(function (r) {
+    if (String(r[7]).trim() === ROLES.emaar) return;
+    const s = String(r[2]).trim(), K = String(r[1]).trim().toUpperCase();
+    if (!s || !K || (real[s] && real[s][K])) return;
+    const h = { unit: String(r[1]).trim(), reason: String(r[3]), note: String(r[4] || ''), by: String(r[5]), at: String(fmt_(r[0])) };
+    const g = m[s] = m[s] || {};
+    if (!g[K] || h.at >= g[K].at) g[K] = h;
+  });
+  return m;
+}); }
+// الوحدة المعلّقة وقت الحصر بتتحسب «اتحصرت» لحد ما حد يسجّل فيها أو يعلّمها فاضية
+function doneUnits_() { return memo_('doneUnits', function () {
+  const real = realDoneUnits_(), held = countHolds_(), m = {};
+  Object.keys(real).forEach(function (s) { m[s] = Object.assign({}, real[s]); });
+  Object.keys(held).forEach(function (s) { m[s] = m[s] || {}; Object.keys(held[s]).forEach(function (K) { m[s][K] = 1; }); });
   return m;
 }); }
 function sectorProgress_(sector) {
@@ -1093,6 +1125,24 @@ function patrolLocks(token) {
   const st = lists_().sectors.filter(function (s) { return inScope_(u, s); }).map(function (s) { return patrolState_(u, s); });
   return { gated: st.some(function (x) { return !x.open; }), sectors: st };
 }
+/** مرة واحدة: البلاغات القديمة اللي كانت فاضلة معلّقة على البنود بتتشال (إجراءها متسجل في شيت المرور). */
+function clearOldFlagsOnce_() {
+  const props = PropertiesService.getScriptProperties();
+  if (props.getProperty('FLAGS_RESET_V1')) return;
+  const lock = LockService.getScriptLock(); if (!lock.tryLock(5000)) return;
+  try {
+    if (props.getProperty('FLAGS_RESET_V1')) return;
+    const sh = entriesSheet_(), last = sh.getLastRow();
+    if (last >= 2) {
+      const rg = sh.getRange(2, EC['الحالة الميدانية'] + 1, last - 1, 1), v = rg.getValues();
+      let n = 0;
+      v.forEach(function (r) { if (String(r[0]).trim()) { r[0] = ''; n++; } });
+      if (n) { rg.setValues(v); entriesChanged_(); }
+    }
+    props.setProperty('FLAGS_RESET_V1', stamp_(new Date()));
+  } finally { lock.releaseLock(); }
+}
+
 function savePatrolModes(token, map) {
   auth_(token, ['admin']);
   const out = {};
@@ -1151,6 +1201,7 @@ function saveCctvModes(token, map) {
 // ---------------------------------------------------------------- جدول مرور المشرفين
 // وحدات القطاع اللي عليها بنود بيتمر عليها مرة واحدة في الأسبوع (من السبت للجمعة): تلتين الوحدات لمشرف النهار
 // وتلت لمشرف الليل، وكل نصيب بيتقسم على ٧ أيام. الترتيب والتقسيمة بيتغيّروا كل أسبوع.
+// وحدات العمارة الواحدة بتفضل مع بعض في نفس اليوم ونفس الوردية.
 const WEEK_DAYS = ['السبت', 'الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة'];
 function hash32_(str) { let h = 2166136261; for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
 function seededShuffle_(arr, seed) {
@@ -1176,15 +1227,70 @@ function patrolUnits_(sector) {
   return out.sort();
 }
 /** جدول الأسبوع اللي فيه اليوم ده للقطاع: [{dow, day:[...], night:[...]}] */
+/** العمارة والدور من رقم الوحدة: «Verdi P1 10E-1-2» ← عمارة «Verdi P1 10E» دور 1.
+ *  الفيلات والتاون هاوس (TH-TH-10 / V-V-5) كل وحدة لوحدها. */
+function unitBuilding_(unit) {
+  const p = String(unit).trim().split('-');
+  if (p.length >= 3 && /^\d+$/.test(p[p.length - 1].trim()) && /^(G|GF|B\d?|R|RF|\d{1,2})$/i.test(p[p.length - 2].trim()))
+    return { key: p.slice(0, -2).join('-').trim().toUpperCase(), floor: p[p.length - 2].trim().toUpperCase() };
+  return { key: String(unit).trim().toUpperCase(), floor: '' };
+}
+const MIN_BLOCK = 8;   // أقل حجم مجموعة: العمارة اللي ٨ وحدات أو أقل عمرها ما بتتقسم
+function natCmp_(a, b) { return String(a).localeCompare(String(b), 'en', { numeric: true, sensitivity: 'base' }); }
+/** ترتيب المرور: العمارة، وبعدين الدور من الأرضي لفوق، وبعدين رقم الوحدة. */
+function walkCmp_(a, b) {
+  const x = unitBuilding_(a), y = unitBuilding_(b);
+  if (x.key !== y.key) return natCmp_(x.key, y.key);
+  const fl = function (f) { return /^G/.test(f) ? 0 : /^B/.test(f) ? -1 : /^R/.test(f) ? 999 : Number(f) || 0; };
+  return (fl(x.floor) - fl(y.floor)) || natCmp_(a, b);
+}
+
+/** جدول الأسبوع اللي فيه اليوم ده للقطاع: [{dow, day:[...], night:[...]}]
+ *  وحدات العمارة الواحدة بتتمر في نفس اليوم ونفس الوردية، علشان المشرف يخلّص العمارة كلها مرة واحدة. */
 function weekPlan_(sector, day) {
-  const wp = weekPos_(day), units = seededShuffle_(patrolUnits_(sector), hash32_(sector + '|' + wp.week));
-  // كل وحدة بيتمر عليها مرة واحدة في الأسبوع: تلتين الوحدات لمشرف النهار وتلت لمشرف الليل، وكل نصيب بيتقسم على ٧ أيام
-  const nDay = Math.round(units.length * 2 / 3);
-  const dayPool = units.slice(0, nDay), nightPool = units.slice(nDay);
+  const wp = weekPos_(day), units = patrolUnits_(sector);
+  const groups = {}, order = [];
+  units.forEach(function (u) {
+    const k = unitBuilding_(u).key;
+    if (!groups[k]) { groups[k] = []; order.push(k); }
+    groups[k].push(u);
+  });
+  // العمارة الكبيرة (أكبر من نصيب يوم) بتتقسم بالأدوار: كل دور بيفضل كامل، والأدوار اللي ورا بعض بتتجمع لحد نصيب اليوم
+  const cap = Math.max(MIN_BLOCK, Math.ceil(units.length / 21));      // نصيب الوردية الواحدة في اليوم تقريبًا
+  const blocks = [];
+  seededShuffle_(order, hash32_(sector + '|' + wp.week)).forEach(function (k) {
+    const g = groups[k].slice().sort(walkCmp_);
+    if (g.length <= cap) { blocks.push(g); return; }
+    const floors = [];
+    g.forEach(function (u) {
+      const f = unitBuilding_(u).floor, last = floors[floors.length - 1];
+      if (last && last.f === f) last.u.push(u); else floors.push({ f: f, u: [u] });
+    });
+    let cur = [];
+    floors.forEach(function (fl) {
+      if (cur.length && cur.length + fl.u.length > cap) { blocks.push(cur); cur = []; }
+      cur = cur.concat(fl.u);
+    });
+    if (cur.length) blocks.push(cur);
+  });
+  // الترتيب بيتغيّر كل أسبوع، والمجموعات الكبيرة بتتوزع الأول علشان الأيام تتوزن
+  const list = blocks;
+  list.sort(function (a, b) { return b.length - a.length; });
+  const total = units.length, dayTarget = total * 2 / 3, nightTarget = total - dayTarget;
   const dayChunks = [[], [], [], [], [], [], []], nightChunks = [[], [], [], [], [], [], []];
-  dayPool.forEach(function (u, i) { dayChunks[i % 7].push(u); });
-  nightPool.forEach(function (u, i) { nightChunks[(i + 3) % 7].push(u); });   // الليل بيبدأ من يوم مختلف علشان الأيام تتوزن
-  return dayChunks.map(function (c, d) { return { dow: d, day: dayChunks[d].slice().sort(), night: nightChunks[d].slice().sort() }; });
+  let nDay = 0, nNight = 0;
+  const lightest = function (chunks, off) {
+    let best = -1;
+    for (let k = 0; k < 7; k++) { const d = (k + off) % 7; if (best < 0 || chunks[d].length < chunks[best].length) best = d; }
+    return best;
+  };
+  list.forEach(function (g) {
+    // تلتين الوحدات لمشرف النهار وتلت لمشرف الليل (بالعمارة كاملة)
+    const toDay = nightTarget <= 0 || (nDay + g.length) / dayTarget <= (nNight + g.length) / nightTarget;
+    if (toDay) { const d = lightest(dayChunks, 0); dayChunks[d].push.apply(dayChunks[d], g); nDay += g.length; }
+    else { const d = lightest(nightChunks, 3); nightChunks[d].push.apply(nightChunks[d], g); nNight += g.length; }
+  });
+  return dayChunks.map(function (c, d) { return { dow: d, day: dayChunks[d].slice().sort(walkCmp_), night: nightChunks[d].slice().sort(walkCmp_) }; });
 }
 /** الوردية الحالية ويوم الجدول بتاعها (الليل بعد نص الليل تابع لليوم اللي قبله). */
 function currentShift_(u) {
@@ -1196,23 +1302,142 @@ function currentShift_(u) {
   const start = day + ' ' + pad_(SHIFT_START[shift]) + ':00';
   return { shift: shift, day: day, start: start, fromUser: !!u.shift };
 }
+/** «الوحدة معلّقة»: المشرف وصل الوحدة وما قدرش يمر على البنود (المالك/المفوض موجود أو فيها تصريح عمل).
+ *  بتتحسب «اتعملت» في جدول ورديته، بس «آخر مرور» على البنود مش بيتغيّر. */
+function holdUnit(token, sector, unit, reason, note, counting) {
+  const u = auth_(token, counting ? 'add' : 'patrol');
+  sector = clean_(sector); mustScope_(u, sector);
+  if (HOLD_REASONS.indexOf(reason) < 0) throw new Error('اختار السبب.');
+  const want = String(unit || '').trim().toUpperCase();
+  if (counting) {
+    // تعليق وقت الحصر: وحدة من وحدات القطاع لسه ما اتحصرتش
+    unit = sectorUnits_(sector).filter(function (x) { return x.toUpperCase() === want; })[0];
+    if (!unit) throw new Error('الوحدة دي مش من وحدات القطاع.');
+    if ((realDoneUnits_()[sector] || {})[want]) throw new Error('الوحدة دي اتحصرت خلاص.');
+  } else {
+    unit = patrolUnits_(sector).filter(function (x) { return x.toUpperCase() === want; })[0];
+    if (!unit) throw new Error('الوحدة دي مفيهاش بنود معتمدة في القطاع.');
+    const ps = patrolState_(u, sector);
+    if (!ps.open) throw new Error(ps.why === 'closed' ? 'الإدارة قافلة المرور الدوري في القطاع ده دلوقتي.' : 'المرور الدوري في القطاع ده هيتفتح بعد ما كل وحداته تتحصر.');
+  }
+  const now = stamp_(new Date());
+  holdsSheet_().appendRow(["'" + now, "'" + unit, sector, reason, clean_(note, 300), u.name, u.username, ROLES[u.role], u.company || '']);
+  return { ok: true, at: now, reason: reason };
+}
+/** الوحدات المعلّقة دلوقتي: آخر تعليق (من مشرفين الأمن) ومفيش مرور فعلي على الوحدة بعده.
+ *  الوحدة المعلّقة بتتحسب كأنها مفيهاش متروكات: مش متأخر عليها، ومتعلّمة «اتعملت» في الجدول، لحد ما حد يمر عليها. */
+function activeHolds_() {
+  return memo_('aholds', function () {
+    const sh = holdsSheet_(), last = sh.getLastRow(), latest = {}, out = {};
+    if (last < 2) return out;
+    const from = Math.max(2, last - 4999);
+    sh.getRange(from, 1, last - from + 1, H_HEADERS.length).getValues().forEach(function (r) {
+      if (String(r[7]).trim() === ROLES.emaar) return;
+      const h = { unit: String(r[1]).trim().toUpperCase(), sector: String(r[2]).trim(), reason: String(r[3]), note: String(r[4] || ''), by: String(r[5]), at: String(fmt_(r[0])) };
+      const k = h.sector + '|' + h.unit;
+      if (!latest[k] || h.at >= latest[k].at) latest[k] = h;
+    });
+    const lastP = {};
+    entries_().forEach(function (e) {
+      const k = e.sector + '|' + String(e.unit).toUpperCase(), lc = String(e.lastCheck || '') > String(e.guardDate || '') ? String(e.lastCheck || '') : String(e.guardDate || '');
+      if (lc > (lastP[k] || '')) lastP[k] = lc;
+    });
+    Object.keys(latest).forEach(function (k) { if (latest[k].at > (lastP[k] || '')) out[k] = latest[k]; });
+    return out;
+  });
+}
+/** التعليقات من وقت معيّن (من آخر الشيت لورا). */
+function holdsSince_(start) {
+  return memo_('hsince|' + start, function () {
+    const sh = holdsSheet_(), last = sh.getLastRow(), out = [];
+    if (last < 2) return out;
+    const from = Math.max(2, last - 2999);
+    sh.getRange(from, 1, last - from + 1, H_HEADERS.length).getValues().forEach(function (r) {
+      const at = String(fmt_(r[0]));
+      if (at < start) return;
+      out.push({ unit: String(r[1]).trim().toUpperCase(), sector: String(r[2]).trim(), reason: String(r[3]), note: String(r[4] || ''), by: String(r[5]), at: at, role: String(r[7]).trim(), user: String(r[6] || '').trim().toLowerCase(), unitRaw: String(r[1]).trim() });
+    });
+    return out;
+  });
+}
+
+/** سطور المرور من وقت معيّن لحد دلوقتي (بيقرا من آخر الشيت لورا لحد ما يعدّي الوقت ده). */
+function patrolsSince_(start) {
+  return memo_('psince|' + start, function () {
+    const sh = patrolsSheet_(), last = sh.getLastRow(), out = [], STEP = 1500;
+    for (let end = last; end >= 2; end -= STEP) {
+      const from = Math.max(2, end - STEP + 1);
+      const vals = sh.getRange(from, 1, end - from + 1, P_HEADERS.length).getValues();
+      let older = false;
+      for (let i = vals.length - 1; i >= 0; i--) {
+        const r = vals[i], at = String(fmt_(r[4]));
+        if (at < start) { older = true; continue; }
+        out.push({ unit: String(r[1]).trim().toUpperCase(), sector: String(r[2]).trim(), at: at, role: String(r[7]).trim(), status: String(r[9]).trim(),
+          id: String(r[0]), item: String(r[3]), by: String(r[5]), user: String(r[6] || '').trim().toLowerCase(), action: String(r[10] || ''), unitRaw: String(r[1]).trim() });
+      }
+      if (older) break;
+    }
+    return out;
+  });
+}
 /** جدول المرور بتاع المشرف دلوقتي: الوحدات المطلوبة في ورديته في كل قطاع، واللي اتعمل منها. */
 function mySchedule(token) {
   const u = auth_(token, 'patrol');
   const cs = currentShift_(u), dow = weekPos_(cs.day).dow;
   const secs = lists_().sectors.filter(function (s) { return inScope_(u, s) && (u.role === 'admin' || scope_(u)); });
-  const lastCheck = {};
-  entries_().forEach(function (e) {
-    const k = e.sector + '|' + String(e.unit).toUpperCase();
-    if (!(k in lastCheck) || String(e.lastCheck || '') < lastCheck[k]) lastCheck[k] = String(e.lastCheck || '');
+  // الوحدة «اتعملت» لو اتعمل عليها مرور في الوردية دي من نفس الجهة:
+  // مشرف أمن إعمار بيتحسبله مروره هو بس، ومشرفين الأمن مرورهم بس (مرور إعمار مش بيتحسبلهم)
+  const emaar = u.role === 'emaar', doneSet = {};
+  patrolsSince_(cs.start).forEach(function (p) {
+    if ((p.role === ROLES.emaar) === emaar) doneSet[p.sector + '|' + p.unit] = 1;
   });
+  const heldSet = {};
+  if (emaar) holdsSince_(cs.start).forEach(function (h) { if (h.role === ROLES.emaar) heldSet[h.sector + '|' + h.unit] = h.reason; });
+  else { const ah = activeHolds_(); Object.keys(ah).forEach(function (k) { heldSet[k] = ah[k].reason; }); }
   return { shift: cs.shift, shiftLabel: SHIFTS[cs.shift], fromUser: cs.fromUser, day: cs.day, dayName: WEEK_DAYS[dow], start: cs.start,
     sectors: secs.map(function (s) {
-      const units = weekPlan_(s, cs.day)[dow][cs.shift];
-      const done = units.filter(function (x) { return (lastCheck[s + '|' + x.toUpperCase()] || '') >= cs.start; });
-      return { sector: s, open: patrolState_(u, s).open, units: units, done: done };
+      // وحدات الجدول + المترحّلة من أيام قبل كده ما اتمرش عليها (لمشرفين الأمن بس)
+      const carry = !emaar && patrolActive_(s) ? carried_(s, cs.day, cs.shift) : [];
+      const units = weekPlan_(s, cs.day)[dow][cs.shift].concat(carry);
+      const held = {};
+      units.forEach(function (x) { const r = heldSet[s + '|' + x.toUpperCase()]; if (r && !doneSet[s + '|' + x.toUpperCase()]) held[x.toUpperCase()] = r; });
+      const done = units.filter(function (x) { return doneSet[s + '|' + x.toUpperCase()] || held[x.toUpperCase()]; });
+      return { sector: s, open: patrolState_(u, s).open, units: units, done: done, held: held, carried: carry };
     }) };
 }
+/** أول مرة المرور اتلاحظ شغال في القطاع (الترحيل ما بيرجعش لقبلها). */
+function patrolStart_(sector) {
+  const m = memo_('pstartProps', function () { return PropertiesService.getScriptProperties().getProperties(); });
+  const k = 'PSTART|' + sector;
+  if (!m[k]) { m[k] = currentShift_({}).day + ' 00:00'; try { PropertiesService.getScriptProperties().setProperty(k, m[k]); } catch (e) {} }
+  return m[k];
+}
+/** الوحدات المترحّلة لوردية (يوم + نهار/ليل): كانت في جدول نفس الوردية في آخر ٦ أيام ومحدش من مشرفين الأمن
+ *  مرّ عليها ولا علّقها من ساعة ورديتها لحد بداية الوردية دي. بتفضل تترحّل يوم ورا يوم لحد ما حد يمر عليها. */
+function carried_(s, day, sh) {
+  const ck = 'carry|' + s + '|' + day + '|' + sh, cache = CacheService.getScriptCache(), hit = cache.get(ck);
+  if (hit) return JSON.parse(hit);
+  const w0 = shiftWindows_(day)[sh][0], since = patrolStart_(s), base = new Date(day + 'T12:00:00Z').getTime(), days = [];
+  for (let i = 1; i <= 6; i++) days.push(new Date(base - i * 864e5).toISOString().slice(0, 10));
+  const first = shiftWindows_(days[days.length - 1])[sh][0], touched = {};
+  const add = function (x) { if (x.sector === s && x.role !== ROLES.emaar && x.at < w0) (touched[x.unit] = touched[x.unit] || []).push(x.at); };
+  patrolsSince_(first).forEach(add); holdsSince_(first).forEach(add);
+  const today = {}; weekPlan_(s, day)[weekPos_(day).dow][sh].forEach(function (x) { today[x.toUpperCase()] = 1; });
+  const out = [], seen = {};
+  days.forEach(function (d) {
+    const st = shiftWindows_(d)[sh][0];
+    if (st < since) return;
+    weekPlan_(s, d)[weekPos_(d).dow][sh].forEach(function (x) {
+      const K = x.toUpperCase();
+      if (today[K] || seen[K]) return;
+      if ((touched[K] || []).some(function (a) { return a >= st; })) return;
+      seen[K] = 1; out.push(x);
+    });
+  });
+  if (w0 <= stamp_(new Date())) cache.put(ck, JSON.stringify(out), 21600);
+  return out;
+}
+
 /** جدول الأسبوع كامل لقطاع (للإدارة والمتابعة). week: 0 = الأسبوع ده، 1 = الجاي، -1 = اللي فات */
 function weekSchedule(token, sector, week) {
   const u = auth_(token, ['admin', 'dash', 'units']);
@@ -1287,7 +1512,10 @@ function patrolList(token, sector, unit, mineOnly) {
 
 /** تاب المرور في طلب واحد بدل ٣ (كلهم بيستخدموا نفس قراية القيود جوه الطلب). */
 function patrolBundle(token, sector, unit, mineOnly, withSchedule) {
-  return { list: patrolList(token, sector, unit, mineOnly), locks: patrolLocks(token), sched: withSchedule ? mySchedule(token) : null };
+  const u = auth_(token, 'patrol'), cs = currentShift_(u), holds = {}, ah = activeHolds_();
+  holdsSince_(cs.start).forEach(function (h) { if (inScope_(u, h.sector) && h.role === ROLES[u.role]) holds[h.sector + '|' + h.unit] = h; });
+  Object.keys(ah).forEach(function (k) { if (inScope_(u, ah[k].sector)) holds[k] = ah[k]; });
+  return { list: patrolList(token, sector, unit, mineOnly), locks: patrolLocks(token), sched: withSchedule ? mySchedule(token) : null, holds: holds, holdReasons: HOLD_REASONS };
 }
 
 // المرور من غير قفل: السطر في شيت المرور بيتضاف بـ appendRow (آمنة لو اتنين كتبوا في نفس اللحظة)،
@@ -1311,9 +1539,14 @@ function patrol(token, id, status, action) {
 }
 function writePatrol_(e, status, action, u, now) {
   patrolsSheet_().appendRow([e.id, e.unit, e.sector, e.item, "'" + now, u.name, u.username, ROLES[u.role], u.company || '', status, action || '']);
+  // مرور مشرف أمن إعمار بيتحسب لوحده: بيتسجل في شيت المرور (والسجل ولقطات الكاميرات)،
+  // بس مش بيغيّر «آخر مرور» على البند، علشان ما يتحسبش لمشرف الأمن ولا يمسح تأخيره.
+  if (u.role === 'emaar') return;
   // الحالة الميدانية + آخر مرور + آخر مرور بواسطة: جنب بعض، فكتابة واحدة بدل ٣
   entriesSheet_().getRange(e.row, EC['الحالة الميدانية'] + 1, 1, 3)
-    .setValues([[status === 'موجود' ? '' : status, "'" + now, u.name + ' (' + ROLES[u.role] + ')']]);
+    // البلاغ (مفقود/تالف) بيتاخد فيه الإجراء وقت التسجيل، فمش بيفضل معلّق على البند:
+    // بيتسجل في شيت المرور بالإجراء، والبند بيرجع عادي ويظهر في المرور الجاي من جديد
+    .setValues([['', "'" + now, u.name + ' (' + ROLES[u.role] + ')']]);
 }
 /** «كل البنود لسه موجودة»: كل بنود الوحدة في طلب واحد. */
 function patrolMany(token, ids) {
@@ -1371,6 +1604,97 @@ function patrolObj_(r, row) {
     action: String(r[10] || ''), user: String(r[6] || ''), row: row || 0 };
 }
 
+// ================================================================ متابعة الالتزام بجدول المرور
+/** ورديات «يوم المرور»: النهار ٨ص–٨م، والليل ٨م لحد ٨ص اليوم اللي بعده. */
+function shiftWindows_(day) {
+  const next = dayKey_(new Date(new Date(day + 'T12:00:00Z').getTime() + 864e5));
+  return { day: [day + ' ' + pad_(SHIFT_START.day) + ':00', day + ' ' + pad_(SHIFT_START.night) + ':00'],
+           night: [day + ' ' + pad_(SHIFT_START.night) + ':00', next + ' ' + pad_(SHIFT_START.day) + ':00'] };
+}
+/** لكل قطاع (المرور فيه شغال) ولكل وردية في اليوم ده: الوحدات المطلوبة في الجدول، اللي اتعملت، المعلّقة، اللي ما اتمرش عليها، ومين مرّ.
+ *  مرور مشرفين إعمار مش بيتحسب هنا (بيتحسب لوحده). rows/holds: سطور المرور والتعليقات من بداية اليوم أو قبل كده. */
+function compliance_(u, day, rows, holds) {
+  const w = shiftWindows_(day), now = stamp_(new Date()), ah = activeHolds_(), dow = weekPos_(day).dow;
+  return lists_().sectors.filter(function (s) { return inScope_(u, s) && patrolActive_(s); }).map(function (s) {
+    const plan = weekPlan_(s, day)[dow], out = { sector: s };
+    ['day', 'night'].forEach(function (sh) {
+      const a = w[sh][0], b = w[sh][1];
+      if (a > now) { out[sh] = null; return; }                        // الوردية لسه ما بدأتش
+      const did = {}, names = {}, heldIn = {};
+      rows.forEach(function (p) {
+        if (p.sector !== s || p.role === ROLES.emaar || p.at < a || p.at >= b) return;
+        did[p.unit] = 1; (names[p.by] = names[p.by] || {})[p.unit] = 1;
+      });
+      holds.forEach(function (h) { if (h.sector === s && h.role !== ROLES.emaar && h.at >= a && h.at < b) heldIn[h.unit] = h.reason; });
+      const carry = carried_(s, day, sh), isC = {};
+      carry.forEach(function (x) { isC[x.toUpperCase()] = 1; });
+      const r = { planned: plan[sh].length + carry.length, carried: carry.length, done: 0, held: 0, missing: [], missingCarried: [], live: now < b,
+        names: Object.keys(names).map(function (n) { return { name: n, units: Object.keys(names[n]).length }; }) };
+      plan[sh].concat(carry).forEach(function (x) {
+        const K = x.toUpperCase(), act = ah[s + '|' + K];
+        if (did[K]) r.done++;
+        else if (heldIn[K] || (act && act.at < b)) r.held++;
+        else { r.missing.push(x); if (isC[K]) r.missingCarried.push(x); }
+      });
+      out[sh] = r;
+    });
+    return out;
+  });
+}
+/** شاشة «مين مرّ ومين ما مرّش» ليوم معيّن. */
+function patrolCompliance(token, day) {
+  const u = auth_(token, ['dash', 'events']);
+  day = /^\d{4}-\d{2}-\d{2}$/.test(String(day || '')) ? String(day) : currentShift_({}).day;
+  const w = shiftWindows_(day);
+  return { day: day, sectors: compliance_(u, day, patrolsSince_(w.day[0]), holdsSince_(w.day[0])) };
+}
+/** نسبة الالتزام بالجدول في آخر ٧ أيام (الورديات اللي خلصت بس). */
+function complianceWeek_(u) {
+  const today = currentShift_({}).day, days = [];
+  for (let i = 6; i >= 0; i--) days.push(dayKey_(new Date(new Date(today + 'T12:00:00Z').getTime() - i * 864e5)));
+  const start = shiftWindows_(days[0]).day[0], rows = patrolsSince_(start), holds = holdsSince_(start);
+  let planned = 0, ok = 0, shifts = 0;
+  days.forEach(function (d) {
+    compliance_(u, d, rows, holds).forEach(function (s) {
+      ['day', 'night'].forEach(function (sh) {
+        const r = s[sh]; if (!r || r.live || !r.planned) return;
+        planned += r.planned; ok += r.done + r.held; shifts++;
+      });
+    });
+  });
+  return { planned: planned, ok: ok, shifts: shifts, pct: planned ? Math.round(ok / planned * 100) : null };
+}
+
+/** سجل جولات المرور بالزيارة (الوحدة ككل): فلتر باليوم والقطاع والوحدة. اليوم = من ٨ص لـ ٨ص اليوم اللي بعده. */
+function patrolVisits(token, f) {
+  const u = auth_(token, 'events');
+  f = f || {};
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(String(f.day || '')) ? String(f.day) : currentShift_({}).day;
+  const w = shiftWindows_(day), a = w.day[0], b = w.night[1];
+  const sec = String(f.sector || '').trim(), uq = String(f.unit || '').trim().toUpperCase();
+  const keep = function (x) { return x.at >= a && x.at < b && inScope_(u, x.sector) && (!sec || x.sector === sec) && (!uq || x.unit.indexOf(uq) >= 0); };
+  const map = {}, order = [];
+  const visit = function (x) {
+    const k = x.sector + '|' + x.unit + '|' + x.user;
+    let v = map[k];
+    if (!v) { v = map[k] = { sector: x.sector, unit: x.unitRaw || x.unit, by: x.by, user: x.user, role: x.role, first: x.at, last: x.at, n: 0, missing: 0, damaged: 0, items: [], hold: null }; order.push(v); }
+    if (x.at < v.first) v.first = x.at;
+    if (x.at > v.last) v.last = x.at;
+    return v;
+  };
+  patrolsSince_(a).forEach(function (p) {
+    if (!keep(p)) return;
+    const v = visit(p);
+    v.n++; if (p.status === 'مفقود') v.missing++; if (p.status === 'تالف') v.damaged++;
+    const fb = (p.status === 'مفقود' || p.status === 'تالف') ? fbMap_()[flagKey_(p)] : null;
+    v.items.push({ item: p.item, status: p.status, action: p.action, at: p.at, fb: fb ? fb.result + (fb.note ? ' — ' + fb.note : '') : (p.status === 'موجود' ? '' : 'لسه مفيش رد') });
+  });
+  holdsSince_(a).forEach(function (h) { if (keep(h)) visit(h).hold = { reason: h.reason, note: h.note, at: h.at }; });
+  const cams = camMap_();
+  order.sort(function (x, y) { return x.first < y.first ? 1 : -1; });
+  return { day: day, visits: order.slice(0, 400).map(function (v) { return withCam_(v, v.first, v.unit, v.user, cams); }) };
+}
+
 function patrolEvents(token, limit) {
   const u = auth_(token, 'events');
   const sh = patrolsSheet_(), last = sh.getLastRow();
@@ -1384,11 +1708,16 @@ function patrolEvents(token, limit) {
 /** لوحة المتابعة: الأرقام، الالتزام، التوزيع، والتنبيهات. */
 function dashboard(token) {
   const u = auth_(token, 'dash');
+  clearOldFlagsOnce_();
   const all = scopedEntries_(u).map(clientEntry_);
   const verified = all.filter(function (e) { return e.verified; });
   const overdue = verified.filter(function (e) { return e.overdue; });
-  const activeVerified = verified.filter(function (e) { return patrolActive_(e.sector); });
-  const flagged = all.filter(function (e) { return e.flag; });
+  const activeVerified = verified.filter(function (e) { return patrolActive_(e.sector) && !e.held; });   // المعلّقة كأنها مفيهاش متروكات
+  const cw = complianceWeek_(u);   // الالتزام = الوحدات اللي اتمر عليها في ورديتها حسب الجدول
+  // بلاغات آخر ٧ أيام من شيت المرور (للعدد بس — مش تنبيه، لأن الإجراء بيتاخد وقت البلاغ)
+  const weekAgo = dayKey_(new Date(Date.now() - 6 * 864e5)) + ' 00:00';
+  const flagged = patrolsSince_(weekAgo).filter(function (p) { return (p.status === 'مفقود' || p.status === 'تالف') && inScope_(u, p.sector); });
+  const fbm = fbMap_(), flagNoFb = flagged.filter(function (p) { return !fbm[flagKey_(p)]; }).length;
   // إنجاز الحصر: الوحدات اللي اتحصرت (عليها بنود أو «مفيش متروكات») من وحدات كل قطاع
   const progress = lists_().sectors.filter(function (s) { return inScope_(u, s) && sectorUnits_(s).length; }).map(sectorProgress_);
   const unitsTotal = progress.reduce(function (n, p) { return n + p.total; }, 0), unitsDone = progress.reduce(function (n, p) { return n + p.done; }, 0);
@@ -1401,9 +1730,9 @@ function dashboard(token) {
     rejected: all.filter(function (e) { return e.supStatus === SUP.rejected; }).length,
     verified: verified.length, flagged: flagged.length, overdueCount: overdue.length,
     activeVerified: activeVerified.length,
-    coverage: activeVerified.length ? Math.round((activeVerified.length - overdue.length) / activeVerified.length * 100) : null,
+    coverage: cw.pct, covPlanned: cw.planned, covOk: cw.ok, covShifts: cw.shifts,
     overdueDays: overdueDays_(),
-    flaggedList: flagged.slice(0, 60),
+    flaggedList: [], flagNoFb: flagNoFb,
     overdueList: overdue.sort(function (a, b) { return b.daysSince - a.daysSince; }).slice(0, 60),
     overdueUnits: overdueBySector_(overdue)
   };
@@ -1573,8 +1902,12 @@ function addAudit(token, d) {
   const sector = clean_(d.sector), rating = RATINGS.indexOf(d.rating) >= 0 ? d.rating : '';
   if (lists_().sectors.indexOf(sector) < 0) throw new Error('اختار القطاع.');
   mustScope_(u, sector);
-  if (!rating) throw new Error('اختار التقييم.');
-  auditsSheet_().appendRow(["'" + stamp_(new Date()), u.name, u.username, sector, clean_(d.unit).toUpperCase(), rating, clean_(d.notes, 1000)]);
+  if (!rating) throw new Error('اختار تقييم تسجيل المشرف.');
+  // الزيارة على وحدة بعينها: بنتأكد إن عليها متروكات، وبنسجل مين سجّلها وعدد بنودها
+  const items = unitEntries(token, sector, d.unit).list;
+  if (!items.length) throw new Error('اختار وحدة عليها متروكات في القطاع ده.');
+  const sups = []; items.forEach(function (e) { if (e.guardName && sups.indexOf(e.guardName) < 0) sups.push(e.guardName); });
+  auditsSheet_().appendRow(["'" + stamp_(new Date()), u.name, u.username, sector, "'" + String(items[0].unit).toUpperCase(), rating, clean_(d.notes, 1000), sups.join(' / '), items.length]);
   return listAudits(token);
 }
 function listAudits(token) {
@@ -1582,7 +1915,7 @@ function listAudits(token) {
   const sh = auditsSheet_(), last = sh.getLastRow();
   return values_(sh, A_HEADERS.length, Math.max(2, last - (scope_(u) ? 1999 : 199))).reverse()
     .filter(function (r) { return inScope_(u, r[3]); }).slice(0, 200)
-    .map(function (r) { return { date: String(r[0]), by: String(r[1]), sector: String(r[3]), unit: String(r[4]), rating: String(r[5]), notes: String(r[6]) }; });
+    .map(function (r) { return { date: String(r[0]), by: String(r[1]), sector: String(r[3]), unit: String(r[4]), rating: String(r[5]), notes: String(r[6]), sup: String(r[7] || ''), n: r[8] || '' }; });
 }
 
 // ================================================================ CCTV
@@ -1647,6 +1980,9 @@ function visits_(since) {
     if (String(r[4]).slice(0, 10) < since) return;
     const v = touch(String(r[4]), r[1], String(r[2]), String(r[6]), String(r[5]), String(r[7]), String(r[8] || ''));
     v.checked++;
+    const at = String(r[4]);
+    if (!v.pFirst || at < v.pFirst) v.pFirst = at;
+    if (!v.pLast || at > v.pLast) v.pLast = at;
     if (r[9] === 'مفقود') v.missing++;
     if (r[9] === 'تالف') v.damaged++;
   });
@@ -1657,13 +1993,16 @@ function cctvFeed(token, f) {
   const u = auth_(token, 'cctv');
   f = f || {};
   const days = Math.min(Math.max(Number(f.days) || 3, 1), 31);
-  const since = dayKey_(new Date(Date.now() - (days - 1) * 864e5));
+  // لو اتحدد تاريخ معيّن: زيارات اليوم ده بس، وإلا الفترة (آخر كام يوم)
+  const oneDay = /^\d{4}-\d{2}-\d{2}$/.test(String(f.day || '')) ? String(f.day) : '';
+  const since = oneDay || dayKey_(new Date(Date.now() - (days - 1) * 864e5));
   const unit = String(f.unit || '').trim().toUpperCase(), sector = String(f.sector || ''), missing = !!f.missing;
   const cams = camMap_();
   const st = {}; lists_().sectors.forEach(function (s) { if (inScope_(u, s)) st[s] = cctvState_(u, s); });
+  // اللقطات للمرور الدوري بس (المرور على بنود متسجلة قبل كده)، مش لتسجيل البنود الجديدة
   const out = visits_(since).filter(function (v) {
-    return inScope_(u, v.sector) && (!st[v.sector] || st[v.sector].open) && (!sector || v.sector === sector) && (!unit || v.unit.indexOf(unit) >= 0);
-  }).map(function (v) { return withCam_(v, v.day, v.unit, v.user, cams); });
+    return v.checked > 0 && (!oneDay || String(v.day).slice(0, 10) === oneDay) && inScope_(u, v.sector) && (!st[v.sector] || st[v.sector].open) && (!sector || v.sector === sector) && (!unit || v.unit.indexOf(unit) >= 0);
+  }).map(function (v) { v.first = v.pFirst; v.last = v.pLast; v.added = []; return withCam_(v, v.day, v.unit, v.user, cams); });
   out.sort(function (a, b) { return a.last < b.last ? 1 : a.last > b.last ? -1 : 0; });
   const done = out.filter(function (x) { return x.hasCam; }).length;
   const list = missing ? out.filter(function (x) { return !x.hasCam; }) : out;
@@ -1691,6 +2030,82 @@ function saveCctv(token, key, photo, note) {
     if (old) { try { DriveApp.getFileById(old.id).setTrashed(true); } catch (err) {} }
   } finally { lock.releaseLock(); }
   return { ok: true };
+}
+
+// ---------------------------------------------------------------- رد مراقب الكاميرات على بلاغات المفقود والتالف
+const FB_SHEET = 'رد الكاميرات على البلاغات';
+const FB_HEADERS = ['البلاغ', 'وقت الرد', 'الوحدة', 'القطاع', 'الصنف', 'الحالة', 'النتيجة', 'ملاحظات', 'صورة', 'بواسطة', 'الحساب', 'وقت البلاغ', 'المشرف اللي بلّغ'];
+const FB_RESULTS = ['اتأكد: البند خرج من الوحدة', 'مفيش حاجة خرجت في الكاميرا', 'الكاميرا مش بتغطي المكان', 'التلف ظاهر في الكاميرا'];
+function fbSheet_() { return ensureSheet_(FB_SHEET, FB_HEADERS); }
+function flagKey_(p) { return String(p.id) + '|' + String(p.at) + '|' + String(p.user || '').toLowerCase(); }
+/** آخر رد على كل بلاغ: key → {result, note, photo, by, at} */
+function fbMap_() { return memo_('fbmap', function () {
+  const m = {};
+  values_(fbSheet_(), FB_HEADERS.length).forEach(function (r) {
+    const k = String(r[0]).trim(); if (!k) return;
+    m[k] = { result: String(r[6]), note: String(r[7] || ''), photo: String(r[8] || ''), by: String(r[9]), at: String(fmt_(r[1])) };
+  });
+  return m;
+}); }
+/** بلاغات المفقود/التالف من المرور + رد الكاميرات عليها. f: {days, day, sector, pending} */
+function cctvFlags(token, f) {
+  const u = auth_(token, ['cctv', 'dash', 'events']);
+  f = f || {};
+  const days = Math.min(Math.max(Number(f.days) || 7, 1), 31);
+  const oneDay = /^\d{4}-\d{2}-\d{2}$/.test(String(f.day || '')) ? String(f.day) : '';
+  const since = (oneDay || dayKey_(new Date(Date.now() - (days - 1) * 864e5))) + ' 00:00';
+  const sec = String(f.sector || '').trim(), fb = fbMap_(), qty = {};
+  entries_().forEach(function (e) { qty[e.id] = e.qty; });
+  let list = patrolsSince_(since).filter(function (p) {
+    return (p.status === 'مفقود' || p.status === 'تالف') && inScope_(u, p.sector) && (!sec || p.sector === sec) && (!oneDay || p.at.slice(0, 10) === oneDay);
+  }).map(function (p) {
+    const k = flagKey_(p);
+    return { key: k, id: p.id, unit: p.unitRaw || p.unit, sector: p.sector, item: p.item, qty: qty[p.id] || '', status: p.status, action: p.action, by: p.by, role: p.role, at: p.at, fb: fb[k] || null };
+  });
+  list.sort(function (a, b) { return a.at < b.at ? 1 : -1; });
+  const done = list.filter(function (x) { return x.fb; }).length, total = list.length;
+  if (f.pending) list = list.filter(function (x) { return !x.fb; });
+  return { total: total, done: done, items: list.slice(0, 300), results: FB_RESULTS };
+}
+function saveFlagFeedback(token, key, result, note, photo) {
+  const u = auth_(token, 'cctv');
+  if (FB_RESULTS.indexOf(result) < 0) throw new Error('اختار النتيجة.');
+  key = String(key || '');
+  const at = key.split('|')[1] || '';
+  const p = patrolsSince_(at).filter(function (x) { return flagKey_(x) === key; })[0];
+  if (!p) throw new Error('البلاغ ده مش موجود. حدّث الصفحة.');
+  mustScope_(u, p.sector);
+  const id = photo ? savePhoto_(photo, 'FB_FOLDER', 'متروكات - رد الكاميرات على البلاغات', p.at.slice(0, 10) + '_' + p.unit + '_' + p.id) : '';
+  if (photo && !id) throw new Error('الصورة مش مقروءة. جرّب صورة تانية.');
+  note = clean_(note, 500);
+  const now = stamp_(new Date());
+  fbSheet_().appendRow([key, "'" + now, "'" + (p.unitRaw || p.unit), p.sector, p.item, p.status, result, note, id, u.name, u.username, "'" + p.at, p.by]);
+  alertFeedback_(p, result, note, u, !!id);
+  return { ok: true, fb: { result: result, note: note, photo: id, by: u.name, at: now } };
+}
+/** إيميل الرد لنفس الناس اللي بيوصلهم إيميل البلاغ. */
+function alertFeedback_(p, result, note, u, hasPhoto) {
+  try {
+    let to = users_().filter(function (x) { return x.active && x.email && (x.role === 'admin' || x.role === 'general_supervisor') && inScope_(x, p.sector); }).map(function (x) { return x.email; });
+    if (!to.length) { try { to = [Session.getEffectiveUser().getEmail()]; } catch (err) {} }
+    if (!to.length || !to[0]) return;
+    const body = '<div dir="rtl" style="font-family:Tahoma,Arial,sans-serif">' +
+      '<h3 style="color:#16233F">📷 رد الكاميرات على بلاغ: ' + esc_(p.item) + ' — ' + esc_(p.status) + '</h3>' +
+      '<p>الوحدة <b>' + esc_(p.unitRaw || p.unit) + '</b> (' + esc_(p.sector) + ') · البلاغ من ' + esc_(p.by) + ' · ' + esc_(p.at) + '</p>' +
+      (p.action ? '<p><b>الإجراء المتخذ وقت البلاغ:</b> ' + esc_(p.action) + '</p>' : '') +
+      '<p><b>النتيجة:</b> ' + esc_(result) + '</p>' + (note ? '<p><b>ملاحظات المراقب:</b> ' + esc_(note) + '</p>' : '') +
+      '<p>الرد من: ' + esc_(u.name) + ' · ' + stamp_(new Date()) + (hasPhoto ? ' · فيه صورة من الكاميرا في التطبيق' : '') + '</p></div>';
+    MailApp.sendEmail({ to: to.join(','), subject: '📷 رد الكاميرات: ' + p.item + ' ' + p.status + ' — وحدة ' + (p.unitRaw || p.unit), htmlBody: body,
+      body: p.item + ' — ' + p.status + ' — وحدة ' + (p.unitRaw || p.unit) + ' — النتيجة: ' + result + (note ? ' — ' + note : '') });
+  } catch (err) {}
+}
+function flagFbPhoto(token, key) {
+  const u = auth_(token, ['cctv', 'dash', 'events', 'edit']);
+  const f = fbMap_()[String(key || '')];
+  if (!f || !f.photo) return '';
+  const at = String(key).split('|')[1] || '', p = patrolsSince_(at).filter(function (x) { return flagKey_(x) === key; })[0];
+  if (p) mustScope_(u, p.sector);
+  return 'data:image/jpeg;base64,' + Utilities.base64Encode(DriveApp.getFileById(f.photo).getBlob().getBytes());
 }
 
 function cctvPhoto(token, key) {
@@ -1723,8 +2138,8 @@ function exportPatrols(token) {
 }
 function exportAudits(token) {
   const u = auth_(token, 'export');
-  return [['التاريخ', 'مشرف أمن إعمار', 'القطاع', 'الوحدة', 'التقييم', 'ملاحظات']].concat(
-    values_(auditsSheet_(), A_HEADERS.length).reverse().filter(function (r) { return inScope_(u, r[3]); }).map(function (r) { return [r[0], r[1], r[3], r[4], r[5], r[6]]; }));
+  return [['التاريخ', 'مشرف أمن إعمار', 'القطاع', 'الوحدة', 'المشرف اللي سجّل', 'عدد البنود', 'تقييم تسجيل المشرف', 'ملاحظات']].concat(
+    values_(auditsSheet_(), A_HEADERS.length).reverse().filter(function (r) { return inScope_(u, r[3]); }).map(function (r) { return [r[0], r[1], r[3], r[4], r[7] || '', r[8] || '', r[5], r[6]]; }));
 }
 
 // ================================================================ helpers
