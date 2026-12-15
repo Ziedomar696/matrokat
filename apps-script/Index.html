@@ -310,6 +310,7 @@ details.visit table{margin-top:8px}
     <div class="card" id="schCard" hidden>
       <h2>📅 جدول مرورك <span class="chip" id="schShift"></span></h2>
       <p class="hint" id="schHint"></p>
+      <label class="f" id="schSecRow" hidden style="max-width:320px">القطاع<select id="schSec"></select></label>
       <div id="schBody"></div>
       <label class="chk" style="margin-top:8px"><input type="checkbox" id="pSchOnly" checked> اعرض وحدات جدولي بس في المرور تحت</label>
     </div>
@@ -1142,12 +1143,26 @@ details.visit table{margin-top:8px}
       SCH = r;
       $("#schShift").textContent = "وردية " + r.shiftLabel + " · " + r.dayName + " " + r.day.slice(8, 10) + "/" + r.day.slice(5, 7);
       $("#schHint").textContent = (r.fromUser ? "" : "الوردية متحددة حسب الساعة (الإدارة تقدر تحدد وردية حسابك). ") + "دي الوحدات المطلوب تمر عليها في ورديتك النهارده. " + (B.me.role === "emaar" ? "الأخضر = مشرفين أمن إعمار مرّوا عليها في الوردية دي (مروركم بيتحسب لوحده، ومش بيتحسب لمشرف الأمن)." : "الأخضر = اتعمل عليها مرور في الوردية دي (مرور مشرف أمن إعمار مش بيتحسب هنا).") + " البنفسجي ⏸ = وحدة اتسجلت معلّقة (المالك/المفوض موجود أو فيها تصريح عمل). ↩ = وحدة مترحّلة من يوم قبل كده ما اتمرش عليها.";
-      $("#schBody").innerHTML = r.sectors.length ? r.sectors.map(function(x){
+      // فلتر القطاع (لو الحساب على أكتر من قطاع) — الاختيار بيتفتكر
+      var secs = r.sectors.map(function(x){ return x.sector; }), pick = $("#schSec").value || store.get("sch.sec") || "";
+      if(secs.indexOf(pick) < 0) pick = "";
+      $("#schSecRow").hidden = secs.length < 2;
+      $("#schSec").innerHTML = '<option value="">كل القطاعات</option>' + secs.map(function(x){ return '<option value="'+esc(x)+'">'+esc(x)+'</option>'; }).join("");
+      $("#schSec").value = pick;
+      var shown = pick ? r.sectors.filter(function(x){ return x.sector === pick; }) : r.sectors;
+      $("#schBody").innerHTML = shown.length ? shown.map(function(x){
         var done = {}, held = x.held || {}, car = {}; x.done.forEach(function(u){ done[u.toUpperCase()] = 1; }); (x.carried || []).forEach(function(u){ car[u.toUpperCase()] = 1; });
         return '<div class="schsec"><div><b>'+bd(x.sector)+'</b> <span class="hint">· اتعمل <b class="num">'+x.done.length+'</b> من <span class="num">'+x.units.length+'</span> وحدة'+((x.carried || []).length ? ' (منهم <span class="num">'+x.carried.length+'</span> ↩ مترحّلة من أيام فاتت)' : "")+'</span>'+(x.open ? "" : ' <span class="pill p-amber">🔒 المرور مقفول</span>')+'</div>' +
           (x.units.length ? '<div class="ulist">' + x.units.map(function(u){ var U = u.toUpperCase(), hd = held[U] && done[U]; return '<button type="button" class="'+(hd ? "held" : done[U] ? "done" : "")+'"'+(hd ? ' title="معلّقة: '+esc(held[U])+'"' : car[U] ? ' title="مترحّلة من يوم قبل كده — ما اتمرش عليها"' : "")+' data-schu="'+esc(u)+'" data-schs="'+esc(x.sector)+'">'+(hd ? "⏸ " : done[U] ? "✓ " : "")+(car[U] ? "↩ " : "")+esc(u)+'</button>'; }).join("") + '</div>' : '<div class="hint">مفيش وحدات عليك النهارده في القطاع ده.</div>') + '</div>';
       }).join("") : '<div class="empty">مفيش قطاعات على حسابك.</div>';
   }
+  $("#schSec").addEventListener("change", function(){
+    store.set("sch.sec", this.value);
+    if(SCH) drawSchedule(SCH);
+    // المرور تحت بيروح لنفس القطاع
+    var ps = $("#pSector");
+    if(this.value && Array.prototype.some.call(ps.options, function(o){ return o.value === $("#schSec").value; }) && ps.value !== this.value){ ps.value = this.value; ps.dispatchEvent(new Event("change")); }
+  });
   // بعد المرور: الوحدة بتتعلّم خضرا في الجدول على طول من غير ما نطلب الجدول كله تاني من السيرفر
   function markSchDone(sector, unit){
     if(!SCH || $("#schCard").hidden) return;
