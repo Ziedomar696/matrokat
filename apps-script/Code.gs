@@ -904,13 +904,17 @@ function entries_() { return memo_('entries', entriesRaw_); }
 // - النسخة القديمة بتفضل تتستخدم لحد دقيقة من وقت ما اتعملت، وبعدها طلب واحد بس بيقرا الشيت ويجددها،
 //   والباقيين بيستخدموا القديمة لحد ما يخلص. يعني أقصى حاجة قراية كاملة واحدة في الدقيقة.
 // - التسجيل والمرور والتعديل وبنود الوحدة بيقروا ويكتبوا في الشيت مباشرة، فمش بيتأثروا بالتأخير ده.
-const ENTRIES_FRESH_MS = 60000;
+const ENTRIES_FRESH_MS = 60000, ENTRIES_SOFT_MS = 300000;
 function entriesRaw_() {
-  const ver = PropertiesService.getScriptProperties().getProperty('E_VER') || '0';
+  const props = PropertiesService.getScriptProperties();
+  const ver = props.getProperty('E_VER') || '0', soft = Number(props.getProperty('E_SOFT') || 0);
   const c = CacheService.getScriptCache();
   let meta = null; try { meta = JSON.parse(c.get('erows|meta') || 'null'); } catch (e) {}
   let rows = null;
-  const fresh = meta && (meta.tag === ver || Date.now() - (meta.at || 0) < ENTRIES_FRESH_MS);
+  // المرور العادي (موجود/تالف) بيغيّر «آخر مرور» بس: النسخة بتفضل تتستخدم لحد ٥ دقايق بعده، مش دقيقة،
+  // فوقت المرور الكتير الشيت كله بيتقري مرة كل ٥ دقايق بدل كل دقيقة
+  const age = Date.now() - (meta && meta.at || 0);
+  const fresh = meta && ((meta.tag === ver && (soft <= (meta.at || 0) || age < ENTRIES_SOFT_MS)) || age < ENTRIES_FRESH_MS);
   const busyBuild = !fresh && meta && c.get('erows|building');
   if (fresh || busyBuild) rows = cacheGetBig_('erows', meta.tag);
   if (!rows) {
@@ -922,6 +926,11 @@ function entriesRaw_() {
     c.remove('erows|building');
   }
   return rows.map(function (r) { return rowToEntry_(r.slice(1), r[0]); });
+}
+/** مرور عادي غيّر «آخر مرور» بس على البنود: تغيير خفيف (النسخة بتتجدد خلال ٥ دقايق). */
+function entriesTouched_() {
+  PropertiesService.getScriptProperties().setProperty('E_SOFT', String(Date.now()));
+  forget_('entries');
 }
 /** بعد أي كتابة في شيت القيود: بنعلّم إن النسخة اللي في الكاش قدمت (بتتجدد خلال دقيقة). */
 function entriesChanged_() {
@@ -1120,8 +1129,15 @@ function unitEntries(token, sector, unit) {
   if (!key || last < 2) return { needSector: false, list: [] };
   const KEY = key.toUpperCase();
   const out = [];
-  sh.getRange(2, EC['رقم الوحدة'] + 1, last - 1, 1).createTextFinder(key).matchEntireCell(true).findAll().forEach(function (c) {
-    const row = c.getRow(), r = sh.getRange(row, 1, 1, E_HEADERS.length).getValues()[0].map(fmt_);
+  // السرعة: رقم وحدة قصير (زي 5) بيتلاقي في مئات الصفوف في قطاعات تانية؛ بدل ما نقرا كل صف لوحده،
+  // نقرا عمود القطاع مرة واحدة ونجيب صفوف القطاع ده بس
+  let rowsHit = sh.getRange(2, EC['رقم الوحدة'] + 1, last - 1, 1).createTextFinder(key).matchEntireCell(true).findAll().map(function (c) { return c.getRow(); });
+  if (rowsHit.length > 8) {
+    const sec = sh.getRange(2, EC['القطاع'] + 1, last - 1, 1).getValues();
+    rowsHit = rowsHit.filter(function (row) { return String(sec[row - 2][0]).trim() === sector; });
+  }
+  rowsHit.forEach(function (row) {
+    const r = sh.getRange(row, 1, 1, E_HEADERS.length).getValues()[0].map(fmt_);
     if (!liveRow_(r) || String(r[EC['القطاع']]).trim() !== sector || String(r[EC['رقم الوحدة']]).trim().toUpperCase() !== KEY) return;
     out.push(rowToEntry_(r, row));
   });
@@ -1210,9 +1226,15 @@ function patrolMode_(sector) { const m = patrolModes_()[sector]; return PATROL_M
 /** {open, mode, why, ...progress} للمستخدم ده في القطاع ده. */
 // القطاع لما يكمل حصره بيتحفظ إنه مكتمل، علشان المرور ما يقراش شيت القيود كله مع كل ضغطة
 function sectorDoneSaved_(sector) { return PropertiesService.getScriptProperties().getProperty('SEC_DONE|' + sector) === '1'; }
-function patrolState_(u, sector) {
+function patrolState_(u, sector, fast) {
   const mode = patrolMode_(sector);
   if (mode === 'auto' && u.role !== 'admin' && sectorDoneSaved_(sector)) return { open: true, mode: mode, why: '', sector: sector, complete: true };
+  // السرعة: وقت تسجيل المرور، لو القطاع مفتوح أو مقفول من الإدارة (أو اللي بيسجّل أدمن)، مش محتاجين نسبة الحصر،
+  // فمش بنقرا شيت القيود كله (عشرات الآلاف من السطور) مع كل ضغطة
+  if (fast && (u.role === 'admin' || mode === 'open' || mode === 'closed')) {
+    const open = u.role === 'admin' || mode === 'open';
+    return { open: open, mode: mode, why: open ? '' : 'closed', sector: sector };
+  }
   const p = sectorProgress_(sector);
   if (p.complete && p.total) { try { PropertiesService.getScriptProperties().setProperty('SEC_DONE|' + sector, '1'); } catch (e) {} }
   let open, why = '';
@@ -1224,7 +1246,7 @@ function patrolState_(u, sector) {
 }
 function patrolLocks(token) {
   const u = auth_(token, 'patrol');
-  const st = lists_().sectors.filter(function (s) { return inScope_(u, s); }).map(function (s) { return patrolState_(u, s); });
+  const st = lists_().sectors.filter(function (s) { return inScope_(u, s); }).map(function (s) { return patrolState_(u, s, true); });
   return { gated: st.some(function (x) { return !x.open; }), sectors: st };
 }
 /** مرة واحدة: البلاغات القديمة اللي كانت فاضلة معلّقة على البنود بتتشال (إجراءها متسجل في شيت المرور). */
@@ -1420,7 +1442,7 @@ function holdUnit(token, sector, unit, reason, note, counting) {
   } else {
     unit = patrolUnits_(sector).filter(function (x) { return x.toUpperCase() === want; })[0];
     if (!unit) throw new Error('الوحدة دي مفيهاش بنود معتمدة في القطاع.');
-    const ps = patrolState_(u, sector);
+    const ps = patrolState_(u, sector, true);
     if (!ps.open) throw new Error(ps.why === 'closed' ? 'الإدارة قافلة المرور الدوري في القطاع ده دلوقتي.' : 'المرور الدوري في القطاع ده هيتفتح بعد ما كل وحداته تتحصر.');
   }
   const now = stamp_(new Date());
@@ -1520,7 +1542,7 @@ function mySchedule_(u) {
       const cv = coverage_()[s] || { day: 0, night: 0 }, other = cs.shift === 'day' ? 'night' : 'day';
       const cover = !cv[cs.shift] && cv[other] ? users_().filter(function (x) { return x.role === 'sec_sup' && x.active && !onLeave_(x) && x.shift !== cs.shift && (x.sectors || []).indexOf(s) >= 0; }).map(function (x) { return x.name; }) : [];
       const away = users_().filter(function (x) { return x.role === 'sec_sup' && x.active && onLeave_(x) && (x.sectors || []).indexOf(s) >= 0 && (!x.shift || x.shift === cs.shift); }).map(function (x) { return x.name; });
-      return { sector: s, open: patrolState_(u, s).open, units: units, done: done, held: held, carried: carry,
+      return { sector: s, open: patrolState_(u, s, true).open, units: units, done: done, held: held, carried: carry,
         movedTo: cover.length ? other : '', coverBy: cover, away: away, noSup: !cv.day && !cv.night };
     }) };
 }
@@ -1621,7 +1643,7 @@ function patrolList(token, sector, unit, mineOnly) {
   if (sector) mustScope_(u, sector);
   unit = String(unit || '').trim().toLowerCase();
   const open = {};
-  lists_().sectors.forEach(function (s) { if (inScope_(u, s) && patrolState_(u, s).open) open[s] = 1; });
+  lists_().sectors.forEach(function (s) { if (inScope_(u, s) && patrolState_(u, s, true).open) open[s] = 1; });
   let pool = entries_().filter(function (e) {
     return e.hoStatus === HO.done && Number(e.qty) > 0 && (!sector || e.sector === sector) && inScope_(u, e.sector) && (!mineOnly || !!scope_(u) || e.guardUser === u.username);
   }).filter(function (e) { return open[e.sector] || u.role === 'admin'; });
@@ -1667,6 +1689,32 @@ function noEmaarPatrol_(u) { if (u.role === 'emaar') throw new Error('مشرف �
 function patrol(token, id, status, action, count) {
   forget_('entries');
   const u = auth_(token, 'patrol'); noEmaarPatrol_(u);
+  const fx = { qty: false, flags: [] };
+  patrolOne_(u, id, status, action, count, stamp_(new Date()), {}, fx);
+  patrolAfter_(fx);
+  return { ok: true };
+}
+/** السرعة: الموبايل بيجمّع ضغطات المرور (كل ~ثانية) ويبعتها في طلب واحد بدل طلب لكل بند،
+ *  فلو مشرفين كتير بيمروا في نفس الوقت السيرفر بيشتغل على طلبات أقل بكتير. النتيجة لكل بند لوحدها. */
+function patrolBatch(token, items) {
+  forget_('entries');
+  const u = auth_(token, 'patrol'); noEmaarPatrol_(u);
+  items = (items || []).slice(0, 100);
+  const now = stamp_(new Date()), states = {}, fx = { qty: false, flags: [] };
+  const out = items.map(function (it) {
+    try { patrolOne_(u, String(it && it.id || ''), it && it.status, it && it.action, it && it.count, now, states, fx); return { ok: true }; }
+    catch (e) { return { ok: false, err: e.message || String(e) }; }
+  });
+  if (out.some(function (x) { return x.ok; })) patrolAfter_(fx);
+  return out;
+}
+/** بعد التسجيل: الكاش مرة واحدة للطلب كله، والإيميلات في الآخر بعد ما كل حاجة اتسجلت. */
+function patrolAfter_(fx) {
+  if (fx.qty) entriesChanged_(); else entriesTouched_();
+  recentPatrolsChanged_();
+  if (fx.flags.length) { flagsChanged_(); fx.flags.forEach(function (f) { alertMissing_.apply(null, f); }); }
+}
+function patrolOne_(u, id, status, action, count, now, states, fx) {
   if (FIELD.indexOf(status) < 0) throw new Error('حالة غير صحيحة.');
   action = status === 'موجود' ? '' : clean_(action, 500);
   if (status !== 'موجود' && !action) throw new Error('اكتب الإجراء المتخذ.');
@@ -1674,19 +1722,17 @@ function patrol(token, id, status, action, count) {
   if (!e) throw new Error('القيد ده مش موجود.');
   mustScope_(u, e.sector);
   if (e.hoStatus !== HO.done) throw new Error('القيد ده لسه ما اتعتمدش.');
-  const ps = patrolState_(u, e.sector);
+  if (!(e.sector in states)) states[e.sector] = patrolState_(u, e.sector, true);
+  const ps = states[e.sector];
   if (!ps.open) throw new Error(ps.why === 'closed' ? 'الإدارة قافلة المرور الدوري في القطاع ده دلوقتي.' : 'المرور الدوري في القطاع ده هيتفتح بعد ما كل وحداته تتحصر.');
   // البند فيه كمية: المشرف بيحدد كام واحد منها مفقود/تالف (مثال: ٤ من ١١)
   const total = Number(e.qty) || 1;
   let n = status === 'موجود' ? '' : Math.round(Number(count) || total);
   if (n !== '' && (n < 1 || n > total)) throw new Error('العدد لازم يبقى من ١ لـ ' + total + '.');
-  const now = stamp_(new Date());
   writePatrol_(e, status, action, u, now, n);
   // مفقود: الكمية بتقل بالعدد المفقود، والبلاغ بيفضل مفتوح لحد ما الإدارة تقفله (اتلقوا = الكمية ترجع)
-  if (status === 'مفقود' && u.role !== 'emaar') openCase_(e, n, action, u, now);
-  entriesChanged_();
-  if (status !== 'موجود') alertMissing_(e, status, u, action, n);
-  return { ok: true };
+  if (status === 'مفقود' && u.role !== 'emaar') { openCase_(e, n, action, u, now); fx.qty = true; }   // الكمية اتغيرت
+  if (status !== 'موجود') fx.flags.push([e, status, u, action, n]);
 }
 function writePatrol_(e, status, action, u, now, count) {
   patrolsSheet_().appendRow([e.id, e.unit, e.sector, e.item, "'" + now, u.name, u.username, ROLES[u.role], u.company || '', status, action || '', count === undefined ? '' : count]);
@@ -1718,12 +1764,12 @@ function patrolMany(token, ids) {
   ids.forEach(function (id) {
     const e = byId[id] || entry_(id);
     if (!e || e.hoStatus !== HO.done || !inScope_(u, e.sector)) return;
-    if (!(e.sector in states)) states[e.sector] = patrolState_(u, e.sector);
+    if (!(e.sector in states)) states[e.sector] = patrolState_(u, e.sector, true);
     if (!states[e.sector].open) return;
     writePatrol_(e, 'موجود', '', u, now); n++;
   });
   if (!n) { const s0 = states[first.sector]; if (s0 && !s0.open) throw new Error(s0.why === 'closed' ? 'الإدارة قافلة المرور الدوري في القطاع ده دلوقتي.' : 'المرور الدوري في القطاع ده هيتفتح بعد ما كل وحداته تتحصر.'); }
-  entriesChanged_();
+  entriesTouched_(); recentPatrolsChanged_();
   return { ok: true, n: n };
 }
 
@@ -1745,10 +1791,22 @@ function alertMissing_(e, status, u, action, count) {
   } catch (err) {}
 }
 
+// «جولاتي الأخيرة»: آخر ٨٠٠ مرور بتتقري مرة وتتحفظ لكل المشرفين (لحد ما حد يسجّل مرور جديد، أو ٥ دقايق)،
+// بدل ما كل مشرف يقرا شيت المرور لوحده كل شوية
+function recentPatrolsChanged_() { try { CacheService.getScriptCache().put('precent|ver', String(Date.now()) + Math.random(), 21600); } catch (e) {} }
+function recentPatrolRows_() {
+  let v = ''; try { v = CacheService.getScriptCache().get('precent|ver') || ''; } catch (e) {}
+  const tag = v + '|' + Math.floor(Date.now() / 300000);
+  const hit = cacheGetBig_('precent', tag);
+  if (hit) return hit;
+  const sh = patrolsSheet_(), last = sh.getLastRow();
+  const rows = last < 2 ? [] : values_(sh, P_HEADERS.length, Math.max(2, last - 799));
+  cachePutBig_('precent', tag, rows);
+  return rows;
+}
 function myPatrols(token) {
   const u = auth_(token, 'patrol');
-  const sh = patrolsSheet_(), last = sh.getLastRow();
-  const rows = values_(sh, P_HEADERS.length, Math.max(2, last - 1999));
+  const rows = recentPatrolRows_().slice();
   return rows.reverse().filter(function (r) { return r[6] === u.username; }).slice(0, 30).map(function (r) { return patrolObj_(r); });
 }
 function patrolObj_(r, row) {
@@ -1798,7 +1856,9 @@ function patrolCompliance(token, day) {
   const u = auth_(token, ['dash', 'events']);
   day = /^\d{4}-\d{2}-\d{2}$/.test(String(day || '')) ? String(day) : currentShift_({}).day;
   const w = shiftWindows_(day);
-  return { day: day, sectors: compliance_(u, day, patrolsSince_(w.day[0]), holdsSince_(w.day[0])) };
+  return cachedFor_('pcomp|' + day + '|' + scopeSig_(u), 120, function () {   // دقيقتين
+    return { day: day, sectors: compliance_(u, day, patrolsSince_(w.day[0]), holdsSince_(w.day[0])) };
+  });
 }
 /** نسبة الالتزام بالجدول في آخر ٧ أيام (الورديات اللي خلصت بس). */
 function complianceWeek_(u) {
@@ -1821,6 +1881,9 @@ function complianceWeek_(u) {
 function patrolVisits(token, f) {
   const u = auth_(token, 'events');
   f = f || {};
+  return cachedFor_('pvis|' + scopeSig_(u) + '|' + JSON.stringify(f), 60, function () { return patrolVisits_(u, f); });   // دقيقة
+}
+function patrolVisits_(u, f) {
   const day = /^\d{4}-\d{2}-\d{2}$/.test(String(f.day || '')) ? String(f.day) : currentShift_({}).day;
   const w = shiftWindows_(day), a = w.day[0], b = w.night[1];
   const sec = String(f.sector || '').trim(), uq = String(f.unit || '').trim().toUpperCase();
@@ -1858,8 +1921,22 @@ function patrolEvents(token, limit) {
 }
 
 /** لوحة المتابعة: الأرقام، الالتزام، التوزيع، والتنبيهات. */
+// لوحة المتابعة تقيلة (بتعدّي على كل القيود والمرور بتاع أسبوع): النتيجة بتتحفظ ٥ دقايق لكل نطاق (الإدارة / قطاعات المستخدم)،
+// فلو أكتر من حد فتحها أو عمل تحديث، مش كل مرة السيرفر يعيد الحساب ويبطّأ المشرفين اللي بيسجّلوا
+function scopeSig_(u) { return u.role === 'admin' ? 'all' : u.role + ':' + (u.sectors || []).slice().sort().join(','); }
+function cachedFor_(name, seconds, fn) {
+  const tag = String(Math.floor(Date.now() / (seconds * 1000)));
+  const hit = cacheGetBig_(name, tag);
+  if (hit) return hit;
+  const v = fn();
+  cachePutBig_(name, tag, v);
+  return v;
+}
 function dashboard(token) {
   const u = auth_(token, 'dash');
+  return cachedFor_('dash|' + scopeSig_(u), 300, function () { return dashboard_(u); });
+}
+function dashboard_(u) {
   clearOldFlagsOnce_();
   const all = scopedEntries_(u).map(clientEntry_);
   const verified = all.filter(function (e) { return e.verified; });
@@ -2211,9 +2288,15 @@ function fbMap_() { return memo_('fbmap', function () {
   return m;
 }); }
 /** بلاغات المفقود/التالف من المرور + رد الكاميرات عليها. f: {days, day, sector, pending} */
+// البلاغات بتتحفظ دقيقتين لكل نطاق وفلتر. أي بلاغ جديد أو رد كاميرات أو قفل بلاغ بيغيّر F_VER فالقايمة بتتحدّث على طول.
+function flagsChanged_() { try { PropertiesService.getScriptProperties().setProperty('F_VER', String(Date.now())); } catch (e) {} }
 function cctvFlags(token, f) {
   const u = auth_(token, ['cctv', 'dash', 'events']);
   f = f || {};
+  const fv = PropertiesService.getScriptProperties().getProperty('F_VER') || '0';
+  return cachedFor_('cflags|' + scopeSig_(u) + '|' + fv + '|' + JSON.stringify(f), 120, function () { return cctvFlags_(u, f); });
+}
+function cctvFlags_(u, f) {
   const days = Math.min(Math.max(Number(f.days) || 7, 1), 31);
   const oneDay = /^\d{4}-\d{2}-\d{2}$/.test(String(f.day || '')) ? String(f.day) : '';
   const since = (oneDay || dayKey_(new Date(Date.now() - (days - 1) * 864e5))) + ' 00:00';
@@ -2261,6 +2344,7 @@ function saveFlagFeedback(token, key, result, note, photo) {
   note = clean_(note, 500);
   const now = stamp_(new Date());
   fbSheet_().appendRow([key, "'" + now, "'" + (p.unitRaw || p.unit), p.sector, p.item, p.status, result, note, id, u.name, u.username, "'" + p.at, p.by]);
+  flagsChanged_();
   alertFeedback_(p, result, note, u, !!id);
   return { ok: true, fb: { result: result, note: note, photo: id, by: u.name, at: now } };
 }
@@ -2394,6 +2478,36 @@ function closeCase(token, key, result, note) {
       }
     }
     casesSheet_().getRange(x.row, 11, 1, 5).setValues([['مقفول', result, note, u.name, "'" + now]]);
+    flagsChanged_();
   } finally { lock.releaseLock(); }
   return listCases(token, {});
+}
+
+// ================================================================ تسخين الكاش (تريجر كل ٥ دقايق)
+/**
+ * شغّلها مرة واحدة من المحرر: اختار installWarm ← Run (وهيطلب صلاحية التريجرات).
+ * بتعمل تريجر بيشغّل warmCache كل ٥ دقايق: لو شيت القيود اتغيّر، بيجدد النسخة الجاهزة في الخلفية،
+ * فمحدش من المشرفين يستنى قراية الشيت كله (اللي كانت بتاخد ٢٠-٤٠ ثانية لأول واحد بعد كل ٥ دقايق).
+ * لو مفيش تغيير، بيخلص في أقل من ثانية.
+ */
+function installWarm() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'warmCache') ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('warmCache').timeBased().everyMinutes(5).create();
+  warmCache();
+  Logger.log('تمام: التسخين شغال كل ٥ دقايق.');
+}
+function warmCache() {
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const ver = props.getProperty('E_VER') || '0', soft = Number(props.getProperty('E_SOFT') || 0);
+    const c = CacheService.getScriptCache();
+    let meta = null; try { meta = JSON.parse(c.get('erows|meta') || 'null'); } catch (e) {}
+    const stale = !meta || meta.tag !== ver || soft > (meta.at || 0) || Date.now() - (meta.at || 0) > 5 * 3600e3;
+    if (!stale || c.get('erows|building')) return;
+    c.put('erows|building', '1', 60);
+    const rows = [], all = values_(entriesSheet_(), E_HEADERS.length);
+    for (let i = all.length - 1; i >= 0; i--) if (liveRow_(all[i])) rows.push([i + 2].concat(all[i]));
+    cachePutBig_('erows', ver, rows);
+    c.remove('erows|building');
+  } catch (e) { try { CacheService.getScriptCache().remove('erows|building'); } catch (x) {} }
 }

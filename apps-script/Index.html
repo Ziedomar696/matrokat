@@ -627,7 +627,7 @@ details.visit table{margin-top:8px}
 
   // ---------- server (retries when Google is busy) ----------
   // العمليات اللي المشرف مستني نتيجتها: بيظهرله إن البرنامج بيعيد المحاولة لوحده
-  var RETRY_FNS = { addEntry: 1, patrol: 1, patrolMany: 1, updateEntry: 1, deleteEntry: 1, markEmpty: 1, saveCctv: 1, addAudit: 1 };
+  var RETRY_FNS = { addEntry: 1, patrol: 1, patrolBatch: 1, patrolMany: 1, updateEntry: 1, deleteEntry: 1, markEmpty: 1, saveCctv: 1, addAudit: 1 };
   function run(fn){
     var args = Array.prototype.slice.call(arguments, 1);
     // «مشغول»: قفل الكتابة أو ضغط على جوجل (بالإنجليزي أو بالعربي حسب لغة الموبايل) → نعيد المحاولة لوحدنا
@@ -1166,7 +1166,29 @@ details.visit table{margin-top:8px}
     if($("#pSector").value || (B.can.add && $("#pMineOnly").checked)) loadPatrol();
     loadMyPatrols();
   }
-  function loadMyPatrols(){
+  // بعد كل ضغطة مرور: «جولاتي الأخيرة» بتتحدّث مرة واحدة بعد ما المشرف يهدى ٤ ثواني، مش مع كل بند
+  var MYP_T = null;
+  // ===== تجميع ضغطات المرور: طلب واحد كل ثانية بدل طلب لكل بند =====
+  var PQ = [], PQ_T = null;
+  function patrolQ(id, st, action, count){
+    return new Promise(function(res, rej){
+      PQ.push({ it: { id: id, status: st, action: action || "", count: count === undefined ? "" : count }, res: res, rej: rej });
+      clearTimeout(PQ_T); PQ_T = setTimeout(flushPQ, PQ.length >= 20 ? 0 : 900);
+    });
+  }
+  function flushPQ(){
+    clearTimeout(PQ_T);
+    var batch = PQ.splice(0, PQ.length); if(!batch.length) return;
+    run("patrolBatch", TOKEN, batch.map(function(x){ return x.it; })).then(function(r){
+      batch.forEach(function(x, i){ var o = r && r[i]; if(o && o.ok) x.res(); else x.rej(new Error((o && o.err) || "ما اتسجلش")); });
+    }).catch(function(err){ batch.forEach(function(x){ x.rej(err); }); });
+  }
+  // لو المشرف قفل البرنامج أو طلع منه: نبعت اللي مستني على طول
+  document.addEventListener("visibilitychange", function(){ if(document.visibilityState === "hidden") flushPQ(); });
+  window.addEventListener("pagehide", flushPQ);
+  function loadMyPatrols(){ clearTimeout(MYP_T); MYP_T = setTimeout(loadMyPatrolsNow, 4000); }
+  function loadMyPatrolsNow(){
+    if($("#pMineCard").hidden) return;
     run("myPatrols", TOKEN).then(function(list){
       $("#pMine").innerHTML = table(["التاريخ","الوحدة","الصنف","الحالة"], list.map(function(p){ return ['<span class="num">'+esc(p.date)+'</span>','<span class="num">'+esc(p.unit)+'</span>',esc(p.item),'<span class="pill '+(p.status === "موجود" ? "p-green" : "p-red")+'">'+esc(p.status)+'</span>']; }));
     }).catch(function(){});
@@ -1369,16 +1391,23 @@ details.visit table{margin-top:8px}
       b.closest(".pact").querySelectorAll("button,textarea").forEach(function(x){ x.disabled = true; });
     }
     b.closest(".pcard").querySelectorAll(".btns button").forEach(function(x){ x.disabled = true; });
-    run("patrol", TOKEN, b.getAttribute("data-id"), st, action, count).then(function(){ var e1 = PIDX[b.getAttribute("data-id")]; if(e1) markSchDone(e1.sector, e1.unit);
-      toast(st === "موجود" ? "اتسجل المرور ✓" : "اتسجل البلاغ: " + st + (count ? " " + count : "") + ". اتبعت تنبيه للمكتب الرئيسي.");
-      var card = b.closest(".pcard"), t = new Date(), hhmm = ("0" + t.getHours()).slice(-2) + ":" + ("0" + t.getMinutes()).slice(-2);
-      card.classList.remove("late"); card.classList.remove("flag");
-      var pa = card.querySelector(".pact"); if(pa) pa.remove();
-      var bt = card.querySelector(".btns"); bt.hidden = false;
-      bt.innerHTML = '<span class="pill '+(st === "موجود" ? "p-green" : "p-red")+'">✓ '+esc(st)+(count ? ' <span class="num">'+count+'</span>' : "")+' · <span class="num">'+hhmm+'</span></span>' + (action ? '<span class="hint">الإجراء: '+esc(action)+'</span>' : "");
+    // «موجود» بيظهر متسجل على طول (والتسجيل الحقيقي بيتبعت مع باقي الضغطات في طلب واحد بعد ثانية)
+    var card0 = b.closest(".pcard"), pid = b.getAttribute("data-id");
+    function showDone(pending){
+      var t = new Date(), hhmm = ("0" + t.getHours()).slice(-2) + ":" + ("0" + t.getMinutes()).slice(-2);
+      card0.classList.remove("late"); card0.classList.remove("flag");
+      var pa = card0.querySelector(".pact"); if(pa) pa.remove();
+      var bt = card0.querySelector(".btns"); bt.hidden = false;
+      bt.innerHTML = '<span class="pill '+(st === "موجود" ? "p-green" : "p-red")+'">'+(pending ? '⏳ ' : '✓ ')+esc(st)+(count ? ' <span class="num">'+count+'</span>' : "")+' · <span class="num">'+hhmm+'</span></span>' + (action ? '<span class="hint">الإجراء: '+esc(action)+'</span>' : "");
+    }
+    if(st === "موجود") showDone(true);
+    patrolQ(pid, st, action, count).then(function(){ var e1 = PIDX[pid]; if(e1) markSchDone(e1.sector, e1.unit);
+      if(st !== "موجود") toast("اتسجل البلاغ: " + st + (count ? " " + count : "") + ". اتبعت تنبيه للمكتب الرئيسي.");
+      showDone(false);
       loadMyPatrols();
     })
       .catch(function(err){
+        if(st === "موجود"){ toast("ما اتسجلش المرور على بند: " + errMsg(err)); loadPatrol(); return; }
         var pa = ok && b.closest(".pact");   // لو فيه إجراء مكتوب ما يضيعش: الرسالة تظهر وتقدر تأكد تاني
         if(pa){ pa.querySelector("[data-pact-msg]").textContent = errMsg(err); pa.querySelectorAll("button,textarea").forEach(function(x){ x.disabled = false; }); return; }
         toast(errMsg(err)); loadPatrol(); });
