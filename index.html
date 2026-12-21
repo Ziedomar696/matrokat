@@ -114,6 +114,9 @@ var APP_URL = "https://script.google.com/macros/s/AKfycby5ba6BPAZxVBQQRXLTo4lO3z
     if (!/^https:\/\/[\w-]+\.googleusercontent\.com$/.test(e.origin) || !e.data || typeof e.data !== "object") return;
     if (e.data.mt === "tok") { try { if (e.data.v) localStorage.setItem(TOK, String(e.data.v)); else localStorage.removeItem(TOK); } catch(err){} }
     if (e.data.mt === "get" && e.source) { var v = ""; try { v = localStorage.getItem(TOK) || ""; } catch(err){} e.source.postMessage({ mt: "tok", v: v }, e.origin); }
+    // المرور اللي لسه ما اتبعتش (نسخة احتياطي هنا علشان الآيفون بيمسح تخزين الـ iframe)
+    if (e.data.mt === "pq") { try { if (e.data.v && e.data.v !== "[]") localStorage.setItem("mt.pq." + e.data.u, String(e.data.v)); else localStorage.removeItem("mt.pq." + e.data.u); } catch(err){} }
+    if (e.data.mt === "pqget" && e.source) { var q = ""; try { q = localStorage.getItem("mt.pq." + e.data.u) || ""; } catch(err){} e.source.postMessage({ mt: "pq", v: q, u: e.data.u }, e.origin); }
   });
 
   if (url) open(); else show("setup");
