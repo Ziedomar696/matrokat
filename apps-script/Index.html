@@ -541,8 +541,10 @@ details.visit table{margin-top:8px}
       <form class="bar-row" data-kind="sector"><label class="f grow">قطاع جديد<input></label><button class="solid" type="submit">إضافة</button></form>
       <h3>الأصناف</h3><div class="tagset" id="lsItem"></div>
       <form class="bar-row" data-kind="item"><label class="f grow">صنف جديد<input></label><button class="solid" type="submit">إضافة</button></form>
+      <h3>أسباب «مفيش متروكات»</h3><div class="tagset" id="lsEmpty"></div>
+      <form class="bar-row" data-kind="empty"><label class="f grow">سبب جديد<input maxlength="60"></label><button class="solid" type="submit">إضافة</button></form>
       <div class="tagset" id="lsCompany" hidden></div>
-      <p class="hint">الموقوف بيختفي من القوايم، بس بيفضل في القيود القديمة. في الأصناف: الرقم جنب الصنف = عدد القيود عليه · ✏️ تعديل الاسم بيغيّره في القايمة وفي كل القيود القديمة · 🗑️ مسح بيشيله من القايمة، والقيود القديمة بتفضل باسمها. في القطاعات: ✏️ تعديل الاسم بيغيّره في كل القيود والمرور والمستخدمين · 🗑️ المسح بيترفض لو القطاع عليه قيود أو مستخدمين (أوقفه بدل كده).</p>
+      <p class="hint">الموقوف بيختفي من القوايم، بس بيفضل في القيود القديمة. في أسباب «مفيش متروكات»: الإيقاف أو المسح بيشيل السبب من الاختيارات بس، والوحدات اللي اتعلّمت بيه بتفضل بسببها. في الأصناف: الرقم جنب الصنف = عدد القيود عليه · ✏️ تعديل الاسم بيغيّره في القايمة وفي كل القيود القديمة · 🗑️ مسح بيشيله من القايمة، والقيود القديمة بتفضل باسمها. في القطاعات: ✏️ تعديل الاسم بيغيّره في كل القيود والمرور والمستخدمين · 🗑️ المسح بيترفض لو القطاع عليه قيود أو مستخدمين (أوقفه بدل كده).</p>
     </div>
     <div class="card">
       <h2>قايمة الوحدات</h2>
@@ -810,6 +812,7 @@ details.visit table{margin-top:8px}
   $("#tabs").addEventListener("click", function(e){ var b = e.target.closest("button[data-view]"); if(b) showView(b.getAttribute("data-view")); });
 
   function start(){
+    if(B.emptyReasons && B.emptyReasons.length) EMPTY_REASONS = B.emptyReasons;
     $("#lockScreen").hidden = true; $("#app").hidden = false;
     $("#meName").textContent = B.me.name; $("#meRole").textContent = ROLE_LABEL[B.me.role];
     var tabs = tabsFor(B);
@@ -1736,7 +1739,9 @@ details.visit table{margin-top:8px}
     var heldSub = '<div class="hint" style="margin-top:4px">👤 مالك <b class="num">'+fmt(R.owner||0)+'</b> · 📝 مفوض <b class="num">'+fmt(R.agent||0)+'</b> · 🏠 مستأجر <b class="num">'+fmt(R.tenant||0)+'</b>'+(R.old ? ' · أسباب قديمة <b class="num">'+fmt(R.old)+'</b>' : "")+'</div>';
     var E = S.emptyReasons || {};
     var oldE = Object.keys(E).filter(function(k){ return EMPTY_REASONS.indexOf(k) < 0; }).reduce(function(n, k){ return n + E[k]; }, 0);
-    var emptySub = '<div class="hint" style="margin-top:4px">👤 مالك دائم <b class="num">'+fmt(E["وجود مالك دائم"]||0)+'</b> · 🏠 مستأجر <b class="num">'+fmt(E["وجود مستأجر"]||0)+'</b> · 📝 مفوض دائم <b class="num">'+fmt(E["وجود مفوض دائم"]||0)+'</b> · 🏢 تابعة لـ EMAAR <b class="num">'+fmt(E["الوحدة تابعة لـ EMAAR"]||0)+'</b>'+'</div>';
+    var EICON = {"وجود مالك دائم": "👤 ", "وجود مستأجر": "🏠 ", "وجود مفوض دائم": "📝 ", "الوحدة تابعة لـ EMAAR": "🏢 "};
+    var eKeys = EMPTY_REASONS.concat(Object.keys(E).filter(function(k){ return EMPTY_REASONS.indexOf(k) < 0 && k !== EMPTY_LEGACY && E[k]; }));
+    var emptySub = '<div class="hint" style="margin-top:4px">' + eKeys.map(function(k){ return (EICON[k] || "• ") + esc(k) + ' <b class="num">' + fmt(E[k] || 0) + '</b>'; }).join(" · ") + '</div>';
     $("#uKpis").innerHTML = kc("counted", "اتحصرت (عليها متروكات)", fmt(S.counted||0), "good") + kc("empty", "مفيهاش متروكات", fmt(S.empty||0), "", emptySub) +
       kc("notYet", "ما اتحصرتش", fmt(S.notYet||0), S.notYet ? "warn" : "good") + kc("held", "معلّقة", fmt(S.held||0), S.held ? "warn" : "", heldSub) +
       
@@ -2253,6 +2258,11 @@ details.visit table{margin-top:8px}
         '<button class="sm bad" type="button" data-idel="'+esc(x.value)+'" data-n="'+n+'" aria-label="مسح '+esc(x.value)+'">🗑️</button></span>';
     }).join("");
     $("#lsCompany").innerHTML = AD.lists.filter(function(x){ return x.kind === "company"; }).map(tag).join("");
+    $("#lsEmpty").innerHTML = AD.lists.filter(function(x){ return x.kind === "empty"; }).map(function(x){
+      return '<span class="tagitem'+(x.active ? "" : " off")+'"><b>'+esc(x.value)+'</b>' +
+        '<button class="sm" type="button" data-kind="empty" data-val="'+esc(x.value)+'" data-on="'+(x.active ? "0" : "1")+'">'+(x.active ? "إيقاف" : "تشغيل")+'</button>' +
+        '<button class="sm bad" type="button" data-edel="'+esc(x.value)+'" aria-label="مسح '+esc(x.value)+'">🗑️</button></span>';
+    }).join("");
   }
   function drawPatrolCtl(){
     var modes = AD.patrolModes || {}, keys = Object.keys(modes);
@@ -2290,7 +2300,7 @@ details.visit table{margin-top:8px}
   }
   $("#uAllSec").addEventListener("change", function(){ $("#uSecs").hidden = this.checked; if(this.checked) $$("#uSecs input").forEach(function(i){ i.checked = false; }); });
   function pickedSecs(){ return $("#uAllSec").checked ? [] : $$("#uSecs input").filter(function(i){ return i.checked; }).map(function(i){ return i.value; }); }
-  function afterLists(d){ AD = d; drawAdmin(); run("whoami", TOKEN).then(function(r){ var tok = TOKEN; B = r; B.token = tok; options($("#aSector"), B.sectors, "اختار القطاع"); options($("#aItem"), B.items, "اختار الصنف"); options($("#pSector"), B.sectors, "اختار القطاع"); options($("#fSector"), B.sectors, "كل القطاعات"); options($("#auSector"), B.sectors, "اختار القطاع"); }); }
+  function afterLists(d){ AD = d; drawAdmin(); run("whoami", TOKEN).then(function(r){ var tok = TOKEN; B = r; B.token = tok; if(B.emptyReasons && B.emptyReasons.length) EMPTY_REASONS = B.emptyReasons; options($("#aSector"), B.sectors, "اختار القطاع"); options($("#aItem"), B.items, "اختار الصنف"); options($("#pSector"), B.sectors, "اختار القطاع"); options($("#fSector"), B.sectors, "كل القطاعات"); options($("#auSector"), B.sectors, "اختار القطاع"); }); }
   // تعديل / مسح الأصناف
   var idelArm = null;
   $("#lsItem").addEventListener("click", function(e){
@@ -2314,6 +2324,15 @@ details.visit table{margin-top:8px}
       return; }
   });
   $("[data-v=admin]").addEventListener("click", function(e){ var b = e.target.closest("button[data-val]"); if(!b) return; busy(b, true); run("saveListValue", TOKEN, b.getAttribute("data-kind"), b.getAttribute("data-val"), b.getAttribute("data-on") === "1").then(afterLists).catch(function(err){ toast(errMsg(err)); busy(b, false); }); });
+  // مسح سبب من أسباب «مفيش متروكات» (ضغطتين)
+  var edelArm = null;
+  $("#lsEmpty").addEventListener("click", function(e){
+    var del = e.target.closest("button[data-edel]"); if(!del) return;
+    var dv = del.getAttribute("data-edel");
+    if(edelArm !== del){ edelArm = del; del.textContent = "اضغط تاني للمسح"; setTimeout(function(){ if(edelArm === del){ edelArm = null; del.textContent = "🗑️"; } }, 4000); return; }
+    edelArm = null; busy(del, true, "…");
+    run("deleteEmptyReason", TOKEN, dv).then(function(d){ toast("اتمسح «" + dv + "» من الأسباب (الوحدات اللي متعلّمة بيه فاضلة زي ما هي)."); afterLists(d); }).catch(function(err){ toast(errMsg(err)); busy(del, false, "🗑️"); });
+  });
   // تعديل اسم القطاع / مسحه
   var sdelArm = null;
   $("#lsSector").addEventListener("click", function(e){

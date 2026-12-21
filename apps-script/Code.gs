@@ -157,7 +157,7 @@ const DEFAULT_ITEMS = ['لوحة رقم الوحدة', 'باب غرفة السي
   'بوتاجاز', 'خلاط حوض', 'خلاط شور', 'ماتور نافوره', 'ماتور شلال', 'ماتور حمام سباحه', 'حوض بار استلستين', 'كشاف دفن في الرخام', 'جولف كار',
   'غطاء جولف كار', 'بطاريه للجولف كار', 'كاسيت الجولف كار', 'بيتش كار', 'دراجة هوائية', 'دراجه ناريه', 'اسكوتر كهرباء', 'جيت سكى', 'جلايد'];
 const DEFAULT_COMPANIES = ['فورسيز', 'ليدز'];
-const KIND = { sector: 'قطاع', item: 'صنف', company: 'شركة' };
+const KIND = { sector: 'قطاع', item: 'صنف', company: 'شركة', empty: 'سبب مفيش متروكات' };
 
 // ================================================================ web app
 
@@ -566,15 +566,15 @@ function listsRaw_() {
   const cache = CacheService.getScriptCache();
   const hit = cache.get('lists');
   if (hit) return JSON.parse(hit);
-  const out = { sectors: [], items: [], companies: [], all: [], sectorCompany: {} };
+  const out = { sectors: [], items: [], companies: [], emptyReasons: [], all: [], sectorCompany: {} };
   values_(listsSheet_(), LIST_HEADERS.length).forEach(function (r, i) {
     const kind = String(r[0]).trim(), val = String(r[1]).trim(), on = String(r[2]).trim() !== 'لا';
     if (!val) return;
-    const k = kind === KIND.sector ? 'sector' : kind === KIND.company ? 'company' : 'item';
+    const k = kind === KIND.sector ? 'sector' : kind === KIND.company ? 'company' : kind === KIND.empty ? 'empty' : 'item';
     const comp = k === 'sector' ? String(r[5] || '').trim() : '';
     out.all.push({ kind: k, value: val, active: on, hasPhoto: !!String(r[3] || '').trim(), row: i + 2, company: comp });
     if (comp) out.sectorCompany[val] = comp;
-    if (on) out[k === 'sector' ? 'sectors' : k === 'company' ? 'companies' : 'items'].push(val);
+    if (on) out[k === 'sector' ? 'sectors' : k === 'company' ? 'companies' : k === 'empty' ? 'emptyReasons' : 'items'].push(val);
   });
   cache.put('lists', JSON.stringify(out), 300);
   return out;
@@ -632,7 +632,20 @@ function boot_(u) {
   const can = {};
   Object.keys(PERMS).forEach(function (k) { can[k] = can_(u, k); });
   return { me: publicUser_(u), can: can, sectors: l.sectors.filter(function (s) { return inScope_(u, s); }), items: l.items, companies: l.companies,
-    overdueDays: overdueDays_(), sup: SUP, ho: HO, ratings: RATINGS };
+    overdueDays: overdueDays_(), sup: SUP, ho: HO, ratings: RATINGS, emptyReasons: emptyReasons_() };
+}
+
+/** أسباب «مفيش متروكات» (الإدارة بتضيف وتوقف من شاشة القوايم). لو القايمة لسه ما اتعملتش: الأسباب الأساسية. */
+function emptyReasons_() {
+  const l = lists_();
+  return l.all.some(function (x) { return x.kind === 'empty'; }) ? l.emptyReasons.slice() : EMPTY_REASONS.slice();
+}
+/** أول مرة: الأسباب الأساسية بتتحط في شيت القوايم علشان تظهر في الإدارة وتتعدّل. */
+function seedEmptyReasons_() {
+  if (lists_().all.some(function (x) { return x.kind === 'empty'; })) return;
+  const sh = listsSheet_();
+  EMPTY_REASONS.forEach(function (v) { sh.appendRow([KIND.empty, v, 'نعم', '', '', '']); });
+  dropCache_('lists');
 }
 
 // ================================================================ قايمة الوحدات (ملف Units.gs)
@@ -842,6 +855,7 @@ function changeMyPassword(token, oldPw, newPw) {
 
 function adminData(token) {
   auth_(token, ['admin']);
+  seedEmptyReasons_();
   const l = lists_();
   return { users: users_().map(publicUser_), roles: ROLES, lists: l.all.map(function (x) { const o = Object.assign({}, x); delete o.row; return o; }),
     companies: l.companies, sectorCompany: l.sectorCompany, sectors: l.all.filter(function (x) { return x.kind === 'sector'; }).map(function (x) { return x.value; }),
@@ -921,6 +935,7 @@ function saveListValue(token, kind, value, active) {
   try {
     const sh = listsSheet_();
     const hit = lists_().all.filter(function (x) { return x.kind === kind && x.value === value; })[0];
+    if (hit && kind === 'empty' && active === false && hit.active && lists_().all.filter(function (x) { return x.kind === 'empty' && x.active; }).length <= 1) throw new Error('لازم يفضل سبب واحد على الأقل.');
     if (hit) sh.getRange(hit.row, 3).setValue(active === false ? 'لا' : 'نعم');
     else sh.appendRow([KIND[kind], value, 'نعم', '', '', '']);
     dropCache_('lists');
@@ -1021,6 +1036,21 @@ function deleteItem(token, value) {
     if (!hit) throw new Error('الصنف ده مش موجود.');
     listsSheet_().deleteRow(hit.row);
     editsSheet_().appendRow(["'" + stamp_(new Date()), u.username, '—', 'مسح صنف من القايمة', value, '']);
+    dropCache_('lists');
+  } finally { lock.releaseLock(); }
+  return adminData(token);
+}
+/** مسح سبب من أسباب «مفيش متروكات». الوحدات اللي متعلّمة بيه بتفضل بسببها زي ما هي. */
+function deleteEmptyReason(token, value) {
+  const u = auth_(token, ['admin']);
+  value = clean_(value);
+  const lock = LockService.getScriptLock(); lock.waitLock(LOCK_WAIT);
+  try {
+    const hit = lists_().all.filter(function (x) { return x.kind === 'empty' && x.value === value; })[0];
+    if (!hit) throw new Error('السبب ده مش موجود.');
+    if (lists_().all.filter(function (x) { return x.kind === 'empty' && x.active; }).length <= 1 && hit.active) throw new Error('لازم يفضل سبب واحد على الأقل.');
+    listsSheet_().deleteRow(hit.row);
+    editsSheet_().appendRow(["'" + stamp_(new Date()), u.username, '—', 'مسح سبب «مفيش متروكات» من القايمة', value, '']);
     dropCache_('lists');
   } finally { lock.releaseLock(); }
   return adminData(token);
@@ -1870,6 +1900,10 @@ function overseeSchedule_(u, cs, end) {
   const dow = weekPos_(cs.day).dow, n = OVERSEE_UNITS[u.role];
   const prevStart = cs.shift === 'day' ? shiftWindows_(dayKey_(new Date(new Date(cs.day + 'T12:00:00Z').getTime() - 864e5))).night[0] : shiftWindows_(cs.day).day[0];
   const back3 = dayKey_(new Date(new Date(cs.day + 'T12:00:00Z').getTime() - 3 * 864e5)) + ' 00:00';
+  const back7 = dayKey_(new Date(new Date(cs.day + 'T12:00:00Z').getTime() - 7 * 864e5)) + ' 00:00';
+  // الوحدات اللي هو نفسه مرّ عليها في آخر ٧ أيام (قبل الوردية دي) ما تطلعلوش تاني طول ما فيه غيرها
+  const mine = {};
+  patrolsSince_(back7).forEach(function (p) { if (p.user === u.username && p.at < cs.start) mine[p.sector + '|' + p.unit] = 1; });
   const doneSet = {}, heldSet = {};
   patrolsSince_(cs.start).forEach(function (p) { if (p.user === u.username && p.at < end) doneSet[p.sector + '|' + p.unit] = 1; });
   holdsSince_(cs.start).forEach(function (h) { if (h.user === u.username && h.at < end) heldSet[h.sector + '|' + h.unit] = h.reason; });
@@ -1886,8 +1920,12 @@ function overseeSchedule_(u, cs, end) {
   return Object.assign(base, {
     sectors: secs.map(function (s) {
       const live = {}; patrolUnits_(s).forEach(function (x) { live[x.toUpperCase()] = x; });
+      const fresh = function (a) { return a.filter(function (x) { return !mine[s + '|' + x.toUpperCase()]; }); };
       const pick = function (since) { const m = {}; secPat.forEach(function (p) { if (p.sector === s && p.at >= since && live[p.unit]) m[p.unit] = live[p.unit]; }); return Object.keys(m).sort().map(function (k) { return m[k]; }); };
-      let pool = pick(prevStart); if (pool.length < n) pool = pick(back3); if (pool.length < n) pool = Object.keys(live).sort().map(function (k) { return live[k]; });
+      const allLive = Object.keys(live).sort().map(function (k) { return live[k]; });
+      // الأول: اللي مشرفين الأمن مرّوا عليها الوردية اللي فاتت وهو ما مرّش عليها الأسبوع ده، وبعدين آخر ٣ أيام، وبعدين أي وحدة
+      let pool = fresh(pick(prevStart)); if (pool.length < n) pool = fresh(pick(back3)); if (pool.length < n) pool = fresh(allLive);
+      if (pool.length < n) pool = pick(prevStart); if (pool.length < n) pool = pick(back3); if (pool.length < n) pool = allLive;
       const units = seededShuffle_(pool, hash32_(s + '|' + cs.start + '|' + u.username)).slice(0, n).sort(walkCmp_);
       const held = {};
       units.forEach(function (x) { const K = x.toUpperCase(), r = heldSet[s + '|' + K]; if (r && !doneSet[s + '|' + K]) held[K] = r; });
@@ -1900,7 +1938,7 @@ function overseeReport(token, day) {
   auth_(token, ['admin']);
   day = /^\d{4}-\d{2}-\d{2}$/.test(String(day || '')) ? String(day) : currentShift_({}).day;
   const w = shiftWindows_(day), now = stamp_(new Date()), out = [];
-  patrolsSince_(dayKey_(new Date(new Date(day + 'T12:00:00Z').getTime() - 3 * 864e5)) + ' 00:00');   // العينة بتبص ٣ أيام لورا
+  patrolsSince_(dayKey_(new Date(new Date(day + 'T12:00:00Z').getTime() - 7 * 864e5)) + ' 00:00');   // العينة بتبص ٧ أيام لورا
   users_().filter(function (x) { return x.active && OVERSEE_UNITS[x.role]; }).forEach(function (x) {
     (x.shift ? [x.shift] : ['day', 'night']).forEach(function (sh) {
       const a = w[sh][0], b = w[sh][1];
@@ -2024,7 +2062,7 @@ function weekSchedule(token, sector, week) {
 /** الوحدة اتحصرت ومفيهاش متروكات (أو شيل العلامة). */
 function markEmpty(token, sector, unit, on, reason, note) {
   const u = auth_(token, 'add');
-  if (on) { reason = String(reason || '').trim(); if (EMPTY_REASONS.indexOf(reason) < 0) throw new Error('اختار السبب.'); }
+  if (on) { reason = String(reason || '').trim(); if (emptyReasons_().indexOf(reason) < 0) throw new Error('اختار السبب.'); }
   sector = clean_(sector); mustScope_(u, sector);
   unit = canonUnit_(sector, unit) || clean_(unit);
   mustUnit_(unit, sector);
@@ -2044,7 +2082,7 @@ function setEmptyReason(token, sector, unit, reason, note) {
   const u = auth_(token, 'add');
   sector = clean_(sector); mustScope_(u, sector);
   reason = String(reason || '').trim();
-  if (EMPTY_REASONS.indexOf(reason) < 0) throw new Error('اختار السبب.');
+  if (emptyReasons_().indexOf(reason) < 0) throw new Error('اختار السبب.');
   forget_('empty');
   const hit = emptyUnits_().filter(function (x) { return x.sector === sector && x.unit.toUpperCase() === String(unit || '').trim().toUpperCase(); })[0];
   if (!hit) throw new Error('الوحدة دي مش متعلّمة «مفيش متروكات».');
