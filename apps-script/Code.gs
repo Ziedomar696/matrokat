@@ -5,7 +5,7 @@
  * ⚙️ SETUP_CODE: كود بيتطلب مرة واحدة بس علشان تعمل أول حساب "المكتب الرئيسي".
  *    غيّره لأي كلمة تختارها قبل ما تعمل Deploy.
  */
-const SETUP_CODE = 'Marassi2026';
+const SETUP_CODE = 'CHANGE-ME';
 
 const TZ = 'Africa/Cairo';
 // أقصى وقت يستنى فيه الطلب لحد ما اللي قبله يخلص (لو مشرفين كتير بيسجّلوا في نفس اللحظة)
@@ -1159,8 +1159,38 @@ function clientEntry_(e) {
   // «متأخر عليه مرور» بيتحسب بس في القطاعات اللي المرور فيها شغال (مش مقفول ولا مستني اكتمال الحصر)
   const hold = activeHolds_()[e.sector + '|' + String(e.unit).toUpperCase()];
   o.held = hold ? hold.reason : '';
-  o.overdue = o.verified && o.daysSince !== null && o.daysSince > overdueDays_() && active && !hold;
+  // «متأخر عليها مرور» يوم بيوم في الأسبوع الحالي: ميعادها في الجدول عدّى ومحدش من مشرفين الأمن مرّ عليها من ساعتها
+  const late = lateMap_()[e.sector + '|' + String(e.unit).toUpperCase()];
+  o.lateDays = late ? late.days : 0; o.lateFrom = late ? late.day : '';
+  o.overdue = !!late && o.verified && active && !hold;
   return o;
+}
+/** الوحدات المتأخرة في الأسبوع الحالي (من السبت ٨ الصبح): لكل وردية خلصت، وحدات جدولها اللي محدش من مشرفين الأمن
+ *  مرّ عليها (ولا علّقها) من أول الوردية دي. {sector|UNIT: {day: أول يوم كانت فيه في الجدول وفاتت, days: عدد الأيام من ساعتها}} */
+function lateMap_() {
+  return memo_('lateMap', function () {
+    const today = currentShift_({}).day, pos = weekPos_(today), now = stamp_(new Date()), days = [];
+    for (let i = pos.dow; i >= 0; i--) days.push(dayKey_(new Date(new Date(today + 'T12:00:00Z').getTime() - i * 864e5)));
+    const start = shiftWindows_(days[0]).day[0], last = {};
+    const touch = function (k, at) { if (!last[k] || at > last[k]) last[k] = at; };
+    patrolsSince_(start).forEach(function (p) { if (!overseer_(p.role)) touch(p.sector + '|' + p.unit, p.at); });
+    holdsSince_(start).forEach(function (h) { if (!overseer_(h.role)) touch(h.sector + '|' + h.unit, h.at); });
+    const su = suspended_(), out = {};
+    lists_().sectors.filter(function (s) { return patrolActive_(s); }).forEach(function (s) {
+      days.forEach(function (d) {
+        const w = shiftWindows_(d);
+        ['day', 'night'].forEach(function (sh) {
+          if (w[sh][1] > now) return;                                       // الوردية لسه ما خلصتش
+          shiftPlan_(s, d, sh).forEach(function (x) {
+            const k = s + '|' + x.toUpperCase();
+            if (out[k] || su[k] || (last[k] && last[k] >= w[sh][0])) return;   // اتمر عليها من أول ورديتها (أو متعلّقة)
+            out[k] = { day: d, days: daysSince_(d) };
+          });
+        });
+      });
+    });
+    return out;
+  });
 }
 /** يوم ما المرور اتفتح في القطاع (yyyy-MM-dd). لو مش متسجل، بيتسجل النهارده أول مرة نلاقي المرور فيه شغال. */
 function patrolOpenSince_(sector) {
@@ -1557,11 +1587,83 @@ function walkCmp_(a, b) {
 
 /** جدول الأسبوع اللي فيه اليوم ده للقطاع: [{dow, day:[...], night:[...]}]
  *  وحدات العمارة الواحدة بتتمر في نفس اليوم ونفس الوردية، علشان المشرف يخلّص العمارة كلها مرة واحدة. */
+// جدول الأسبوع بيتثبّت: أول مرة يتحسب في الأسبوع بيتحفظ (شيت «جداول المرور الأسبوعية») ومن الوحدات اللي كانت
+// متسجلة قبل بداية الأسبوع (السبت ٨ص). قبل كده كان بيتحسب من أول وجديد مع كل طلب، فأي وحدة تتسجل أو تتشال
+// في نص الأسبوع كانت بتقلب توزيع الأسبوع كله (حتى الأيام اللي فاتت) والمترحّل يزيد فجأة.
+// - وحدة اتشالت (اتمسحت بنودها / كلها مفقود): بتختفي من الجدول بس، والباقي زي ما هو.
+// - وحدة جديدة اتسجلت في نص الأسبوع: بتدخل جدول نفس الوردية في اليوم اللي بعد تسجيلها (لو لسه في نفس الأسبوع).
+const WPLAN_SHEET = 'جداول المرور الأسبوعية', WPLAN_HEADERS = ['الأسبوع', 'القطاع', 'الجدول', 'اتعمل'];
+function wplanSheet_() { return ensureSheet_(WPLAN_SHEET, WPLAN_HEADERS); }
 function weekPlan_(sector, day) {
-  return memo_('wplan|' + sector + '|' + weekPos_(day).week, function () { return weekPlanRaw_(sector, day); });
+  return memo_('wplan|' + sector + '|' + weekPos_(day).week, function () { return weekPlanFixed_(sector, day); });
 }
-function weekPlanRaw_(sector, day) {
-  const wp = weekPos_(day), units = patrolUnits_(sector);
+/** الوردية بتاعة وقت تسجيل: {day, sh} (الليل بعد نص الليل تابع لليوم اللي قبله). */
+function shiftOfTs_(ts) {
+  ts = String(ts || '').replace(/^'/, ''); const d = ts.slice(0, 10), h = Number(ts.slice(11, 13)) || 0;
+  if (h < SHIFT_START.day) return { day: dayKey_(new Date(new Date(d + 'T12:00:00Z').getTime() - 864e5)), sh: 'night' };
+  return { day: d, sh: h < SHIFT_START.night ? 'day' : 'night' };
+}
+/** أول تسجيل لكل وحدة: {'قطاع|وحدة': 'yyyy-MM-dd HH:mm'} */
+function unitFirstReg_() {
+  return memo_('ufirst', function () {
+    const m = {};
+    entries_().forEach(function (e) {
+      const k = e.sector + '|' + String(e.unit).toUpperCase(), t = String(e.guardDate || '').replace(/^'/, '');
+      if (t && (!m[k] || t < m[k])) m[k] = t;
+    });
+    return m;
+  });
+}
+function savedWeekPlan_(sector, week) {
+  const ck = 'wpl|' + week + '|' + sector, c = CacheService.getScriptCache();
+  const hit = c.get(ck); if (hit) { try { return JSON.parse(hit); } catch (e) {} }
+  const idx = memo_('wplanIdx', function () {
+    const sh = wplanSheet_(), last = sh.getLastRow(), o = {};
+    if (last < 2) return o;
+    sh.getRange(2, 1, last - 1, 2).getValues().forEach(function (r, i) { const k = String(r[0]) + '|' + String(r[1]).trim(); if (!o[k]) o[k] = i + 2; });
+    return o;
+  });
+  const row = idx[week + '|' + sector]; if (!row) return null;
+  try { const v = JSON.parse(String(wplanSheet_().getRange(row, 3).getValue())); try { c.put(ck, JSON.stringify(v), 21600); } catch (e) {} return v; } catch (e) { return null; }
+}
+function weekPlanFixed_(sector, day) {
+  const wp = weekPos_(day), live = patrolUnits_(sector), L = {};
+  live.forEach(function (u) { L[u.toUpperCase()] = u; });
+  const sat = dayKey_(new Date(new Date(String(day).slice(0, 10) + 'T12:00:00Z').getTime() - wp.dow * 864e5));
+  const wStart = sat + ' ' + pad_(SHIFT_START.day) + ':00', first = unitFirstReg_();
+  let base = savedWeekPlan_(sector, wp.week);
+  if (!base) {
+    const before = live.filter(function (u) { const t = first[sector + '|' + u.toUpperCase()]; return !t || t < wStart; });
+    base = weekPlanRaw_(sector, day, before).map(function (x) { return { d: x.day, n: x.night }; });
+    try {
+      const js = JSON.stringify(base);
+      if (js.length < 49000) { wplanSheet_().appendRow([String(wp.week), sector, js, "'" + stamp_(new Date())]); forget_('wplanIdx'); }
+      CacheService.getScriptCache().put('wpl|' + wp.week + '|' + sector, js, 21600);
+    } catch (e) {}
+  }
+  const out = [], inPlan = {};
+  for (let d = 0; d < 7; d++) {
+    const o = { dow: d, day: [], night: [] };
+    ((base[d] || {}).d || []).forEach(function (u) { const K = String(u).toUpperCase(); if (L[K] && !inPlan[K]) { inPlan[K] = 1; o.day.push(L[K]); } });
+    ((base[d] || {}).n || []).forEach(function (u) { const K = String(u).toUpperCase(); if (L[K] && !inPlan[K]) { inPlan[K] = 1; o.night.push(L[K]); } });
+    out.push(o);
+  }
+  // الوحدات اللي مش في الجدول المحفوظ: الجديدة بتروح لليوم اللي بعد تسجيلها في نفس ورديتها،
+  // والقديمة (رجعت بعد ما كانت اتشالت) يوم ثابت حسب رقمها
+  live.forEach(function (u) {
+    const K = u.toUpperCase(); if (inPlan[K]) return;
+    const t = first[sector + '|' + K];
+    if (t && t >= wStart) {
+      const so = shiftOfTs_(t), p = weekPos_(so.day);
+      if (p.week !== wp.week || p.dow >= 6) return;          // اتسجلت آخر يوم في الأسبوع: تدخل جدول الأسبوع الجاي
+      out[p.dow + 1][so.sh].push(u);
+    } else out[hash32_(K + '|' + wp.week) % 7].day.push(u);
+  });
+  out.forEach(function (o) { o.day.sort(walkCmp_); o.night.sort(walkCmp_); });
+  return out;
+}
+function weekPlanRaw_(sector, day, unitsIn) {
+  const wp = weekPos_(day), units = unitsIn || patrolUnits_(sector);
   const groups = {}, order = [];
   units.forEach(function (u) {
     const k = unitBuilding_(u).key;
@@ -1834,7 +1936,7 @@ function patrolStart_(sector) {
 /** الوحدات المترحّلة لوردية (يوم + نهار/ليل): كانت في جدول نفس الوردية في آخر ٦ أيام ومحدش من مشرفين الأمن
  *  مرّ عليها ولا علّقها من ساعة ورديتها لحد بداية الوردية دي. بتفضل تترحّل يوم ورا يوم لحد ما حد يمر عليها. */
 function carried_(s, day, sh) {
-  const ck = 'carry2|' + s + '|' + day + '|' + sh + '|' + covSig_(s) + '|' + (PropertiesService.getScriptProperties().getProperty('P_VER') || ''), cache = CacheService.getScriptCache(), hit = cache.get(ck);
+  const ck = 'carry3|' + s + '|' + day + '|' + sh + '|' + covSig_(s) + '|' + (PropertiesService.getScriptProperties().getProperty('P_VER') || ''), cache = CacheService.getScriptCache(), hit = cache.get(ck);
   if (hit) return JSON.parse(hit);
   const w0 = shiftWindows_(day)[sh][0], since = patrolStart_(s), base = new Date(day + 'T12:00:00Z').getTime(), days = [];
   // الترحيل جوه نفس أسبوع المرور بس (السبت → الجمعة): الأسبوع الجديد بيمر على القطاع كله من الأول
@@ -2411,7 +2513,7 @@ function overdueBySector_(list) {
     let s = secs[e.sector]; if (!s) { s = secs[e.sector] = { sector: e.sector, units: {}, list: [] }; order.push(s); }
     const k = String(e.unit).toUpperCase();
     let u = s.units[k]; if (!u) { u = s.units[k] = { unit: e.unit, items: 0, days: 0 }; s.list.push(u); }
-    u.items++; if (e.daysSince > u.days) u.days = e.daysSince;
+    u.items++; if ((e.lateDays || 0) > u.days) u.days = e.lateDays || 0;
   });
   return order.map(function (s) {
     return { sector: s.sector, units: s.list.sort(function (a, b) { return b.days - a.days; }) };

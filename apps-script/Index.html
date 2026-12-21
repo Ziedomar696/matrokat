@@ -838,7 +838,7 @@ details.visit table{margin-top:8px}
     var ou = d.overdueUnits || [];
     if(ou.length){
       var nUnits = ou.reduce(function(n, s){ return n + s.units.length; }, 0);
-      h += '<div class="alert amber"><b>⏱ '+fmt(nUnits)+' وحدة متأخر عليها مرور دوري (أكتر من '+d.overdueDays+' أيام) في '+ou.length+' قطاع</b><ul>' +
+      h += '<div class="alert amber"><b>⏱ '+fmt(nUnits)+' وحدة متأخر عليها مرور دوري في '+ou.length+' قطاع</b><div class="hint">الأسبوع ده: ميعادها في الجدول عدّى ومحدش مرّ عليها. (0 يوم = فاتت النهارده)</div><ul>' +
         ou.map(function(s){
           return "<li><b>"+bd(s.sector)+"</b> — "+s.units.length+" وحدة: " + s.units.slice(0, 30).map(function(u){ return '<span class="num">'+esc(u.unit)+'</span> <span class="hint">('+u.days+' يوم)</span>'; }).join("، ") + (s.units.length > 30 ? " … و" + (s.units.length - 30) + " وحدة كمان" : "") + "</li>";
         }).join("") + '</ul></div>';
