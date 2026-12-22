@@ -2457,7 +2457,7 @@ function patrolVisits_(u, f) {
   holdsSince_(a).forEach(function (h) { if (keep(h)) visit(h).hold = { reason: h.reason, note: h.note, at: h.at }; });
   const cams = camMap_();
   order.sort(function (x, y) { return x.first < y.first ? 1 : -1; });
-  return { day: day, visits: order.slice(0, 400).map(function (v) { return withCam_(v, v.first, v.unit, v.user, cams); }) };
+  return { day: day, archivedBefore: PropertiesService.getScriptProperties().getProperty('ARCH_BEFORE') || '', visits: order.slice(0, 400).map(function (v) { return withCam_(v, v.first, v.unit, v.user, cams); }) };
 }
 
 function patrolEvents(token, limit) {
@@ -3294,6 +3294,125 @@ function closeCase(token, key, result, note) {
  * فمحدش من المشرفين يستنى قراية الشيت كله (اللي كانت بتاخد ٢٠-٤٠ ثانية لأول واحد بعد كل ٥ دقايق).
  * لو مفيش تغيير، بيخلص في أقل من ثانية.
  */
+// ================================================================ أرشيف المرور
+// شيت المرور بيزيد ~١٥ ألف سطر في اليوم، والملف ليه حد ١٠ مليون خانة. فكل سبت ٣ الفجر المرور الأقدم من بداية
+// الأسبوع اللي فات (السبت ٨ الصبح) بيتنقل لملف «أرشيف المرور yyyy-MM» (ملف لكل شهر) في نفس الـ Drive.
+// الأمان: بينسخ الأول، وبيتأكد إن العدد وأول وآخر رقم قيد مطابقين، وبعدها بس بيمسح من شيت المرور (والمسح بس اللي تحت القفل).
+// لو اتقطع بعد النسخ وقبل المسح، المرة الجاية بتكمّل المسح من غير ما تنسخ تاني.
+const ARCH_MAX_ROWS = 120000;
+function archiveCutoff_() {
+  const today = currentShift_({}).day, dow = weekPos_(today).dow;
+  const prevSat = dayKey_(new Date(new Date(today + 'T12:00:00Z').getTime() - (dow + 7) * 864e5));
+  return prevSat + ' ' + pad_(SHIFT_START.day) + ':00';
+}
+/** السطور اللي هتتنقل: من أول الشيت لحد أول سطر تاريخه من بداية الأسبوع اللي فات أو بعده. */
+function archivePlan_() {
+  const sh = patrolsSheet_(), last = sh.getLastRow(), cutoff = archiveCutoff_();
+  const plan = { cutoff: cutoff, n: 0, months: {} };
+  if (last < 2) return plan;
+  const dates = sh.getRange(2, 5, last - 1, 1).getValues();
+  let n = 0;
+  while (n < dates.length && n < ARCH_MAX_ROWS) {
+    const d = String(fmt_(dates[n][0])).replace(/^'/, '');
+    if (!d || d >= cutoff) break;
+    const m = d.slice(0, 7); plan.months[m] = (plan.months[m] || 0) + 1;
+    n++;
+  }
+  plan.n = n;
+  if (n) {
+    const ids = sh.getRange(2, 1, n, 1).getValues();
+    plan.firstId = String(ids[0][0]); plan.lastId = String(ids[n - 1][0]);
+    plan.from = String(fmt_(dates[0][0])).replace(/^'/, ''); plan.to = String(fmt_(dates[n - 1][0])).replace(/^'/, '');
+  }
+  return plan;
+}
+function archiveBook_(month, create) {
+  const props = PropertiesService.getScriptProperties(), k = 'ARCH|' + month, id = props.getProperty(k);
+  if (id) return SpreadsheetApp.openById(id);
+  if (!create) return null;
+  const book = SpreadsheetApp.create('أرشيف المرور ' + month + ' — متابعة المتروكات'), sh = book.getSheets()[0];
+  sh.setName(PATROLS_SHEET);
+  sh.getRange(1, 1, sh.getMaxRows(), P_HEADERS.length).setNumberFormat('@');
+  sh.getRange(1, 1, 1, P_HEADERS.length).setValues([P_HEADERS]).setFontWeight('bold').setBackground('#16233F').setFontColor('#FFFFFF');
+  sh.setFrozenRows(1); sh.setRightToLeft(true);
+  if (sh.getMaxColumns() > P_HEADERS.length) sh.deleteColumns(P_HEADERS.length + 1, sh.getMaxColumns() - P_HEADERS.length);
+  props.setProperty(k, book.getId());
+  return book;
+}
+/** شهر فيه أقل من ١٠٠٠ سطر (زي سطور التجربة القديمة) بيتضم للشهر اللي بعده بدل ما يتعمله ملف لوحده. */
+function mergeSmallMonths_(g) {
+  const ks = Object.keys(g).sort();
+  for (let i = 0; i < ks.length - 1; i++) {
+    const n = typeof g[ks[i]] === 'number' ? g[ks[i]] : g[ks[i]].length;
+    if (n < 1000) { g[ks[i + 1]] = typeof g[ks[i]] === 'number' ? g[ks[i + 1]] + n : g[ks[i]].concat(g[ks[i + 1]]); delete g[ks[i]]; }
+  }
+  return g;
+}
+/** ▶ تجربة: بتكتب في الـ log هينقل إيه، من غير ما تنقل أو تمسح أو تعمل أي ملف. */
+function archivePreview() {
+  const p = archivePlan_(), props = PropertiesService.getScriptProperties();
+  if (!p.n) { Logger.log('مفيش حاجة تتنقل دلوقتي. أول سطر في شيت المرور من ' + p.cutoff + ' أو بعده.'); return p; }
+  Logger.log('هيتنقل ' + p.n.toLocaleString() + ' سطر (كل المرور قبل ' + p.cutoff + ')\n' +
+    'من ' + p.from + ' (' + p.firstId + ') لحد ' + p.to + ' (' + p.lastId + ')\n' +
+    Object.keys(mergeSmallMonths_(p.months)).map(function (m) { return '• ' + m + ': ' + p.months[m].toLocaleString() + ' سطر → ملف «أرشيف المرور ' + m + '»' + (props.getProperty('ARCH|' + m) ? ' (موجود)' : ' (هيتعمل جديد)'); }).join('\n') +
+    (p.n >= ARCH_MAX_ROWS ? '\n(الحد ' + ARCH_MAX_ROWS.toLocaleString() + ' سطر في المرة؛ الباقي في المرة الجاية)' : '') +
+    '\n\nمفيش حاجة اتنقلت ولا اتمسحت.');
+  return p;
+}
+/** ▶ النقل الفعلي (التريجر بيشغّلها كل سبت ٣ الفجر بعد installArchive). */
+function archivePatrols() {
+  const props = PropertiesService.getScriptProperties(), sh = patrolsSheet_();
+  let pend = null; try { pend = JSON.parse(props.getProperty('ARCH_PENDING') || 'null'); } catch (e) {}
+  let p;
+  if (pend) {
+    p = pend;   // اتنسخت قبل كده وما اتمسحتش: نكمّل المسح بس
+  } else {
+    p = archivePlan_();
+    if (!p.n) { Logger.log('مفيش حاجة تتنقل.'); return; }
+    const vals = sh.getRange(2, 1, p.n, P_HEADERS.length).getValues();
+    const byMonth = {};
+    vals.forEach(function (r) { const m = String(fmt_(r[4])).replace(/^'/, '').slice(0, 7); (byMonth[m] = byMonth[m] || []).push(r.map(function (v) { return v === null || v === undefined ? '' : String(fmt_(v)).replace(/^'/, ''); })); });
+    mergeSmallMonths_(byMonth);
+    let copied = 0;
+    Object.keys(byMonth).sort().forEach(function (m) {
+      const rows = byMonth[m], ash = archiveBook_(m, true).getSheetByName(PATROLS_SHEET);
+      const start = ash.getLastRow() + 1;
+      if (ash.getMaxRows() < start + rows.length - 1) ash.insertRowsAfter(ash.getMaxRows(), start + rows.length - 1 - ash.getMaxRows());
+      for (let i = 0; i < rows.length; i += 5000) {
+        const part = rows.slice(i, i + 5000);
+        ash.getRange(start + i, 1, part.length, P_HEADERS.length).setNumberFormat('@').setValues(part);
+      }
+      SpreadsheetApp.flush();
+      const chk = ash.getRange(start, 1, rows.length, 1).getValues();
+      if (chk.length !== rows.length || String(chk[0][0]) !== String(rows[0][0]) || String(chk[chk.length - 1][0]) !== String(rows[rows.length - 1][0]))
+        throw new Error('النسخ للأرشيف ' + m + ' مش مطابق، ومفيش حاجة اتمسحت من شيت المرور.');
+      copied += rows.length;
+    });
+    if (copied !== p.n) throw new Error('عدد المنسوخ ' + copied + ' مش مساوي ' + p.n + '، ومفيش حاجة اتمسحت.');
+    props.setProperty('ARCH_PENDING', JSON.stringify({ n: p.n, firstId: p.firstId, lastId: p.lastId, cutoff: p.cutoff, from: p.from, to: p.to, months: p.months }));
+  }
+  // المسح: تحت القفل، وبعد ما نتأكد إن أول وآخر سطر لسه هما هما
+  const lock = LockService.getScriptLock(); lock.waitLock(30000);
+  try {
+    const ids = sh.getRange(2, 1, p.n, 1).getValues();
+    if (String(ids[0][0]) !== String(p.firstId) || String(ids[p.n - 1][0]) !== String(p.lastId)) {
+      props.deleteProperty('ARCH_PENDING');
+      throw new Error('أول/آخر سطر في شيت المرور اتغيّر من وقت النسخ، فما اتمسحش حاجة. (المنسوخ موجود في الأرشيف؛ شغّلها تاني بعد ما تراجع.)');
+    }
+    sh.deleteRows(2, p.n);
+    props.deleteProperty('ARCH_PENDING');
+    props.setProperty('ARCH_BEFORE', p.cutoff);
+  } finally { lock.releaseLock(); }
+  recentPatrolsChanged_();
+  Logger.log('اتنقل ' + p.n.toLocaleString() + ' سطر (من ' + p.from + ' لحد ' + p.to + ') للأرشيف، واتمسحوا من شيت المرور.');
+}
+/** ▶ مرة واحدة: تريجر النقل كل سبت الساعة ٣ الفجر. */
+function installArchive() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'archivePatrols') ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('archivePatrols').timeBased().onWeekDay(ScriptApp.WeekDay.SATURDAY).atHour(3).inTimezone(TZ).create();
+  Logger.log('تمام: أرشيف المرور هيشتغل كل سبت الساعة ٣ الفجر.');
+}
+
 /**
  * ▶ شغّلها مرة واحدة من المحرر (اختار trimSheets ودوس Run):
  * بتمسح الأعمدة الفاضية اللي على يمين كل شيت (بعد آخر عمود فيه بيانات أو عنوان) والصفوف الفاضية الزيادة تحت (بتسيب ٥٠)،

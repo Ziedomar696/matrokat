@@ -2139,7 +2139,7 @@ details.visit table{margin-top:8px}
     var st = $("#evStatus"); st.className = "status"; st.innerHTML = '<span class="spin"></span>';
     run("patrolVisits", TOKEN, { day: $("#evDay").value, sector: $("#evSector").value, unit: $("#evUnit").value.trim() }).then(function(r){
       var v = r.visits || [];
-      st.textContent = v.length + " زيارة";
+      st.textContent = v.length + " زيارة" + (r.archivedBefore && r.day + " 08:00" < r.archivedBefore ? " — المرور قبل " + r.archivedBefore.slice(0, 10) + " اتنقل لملف «أرشيف المرور»" : "");
       $("#evTable").innerHTML = v.length ? v.map(function(x){
         var tag = x.hold ? '<span class="pill" style="background:rgba(123,97,201,.12);color:#7b61c9">⏸ معلّقة: '+esc(x.hold.reason)+'</span>' : "";
         var bad = (x.missing ? '<span class="pill p-red">مفقود '+x.missing+'</span>' : "") + (x.damaged ? '<span class="pill p-amber">تالف '+x.damaged+'</span>' : "");
