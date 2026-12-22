@@ -2995,6 +2995,20 @@ function withCam_(o, date, unit, user, cams) {
 }
 
 /** كل زيارات الوحدات من يوم since لحد النهارده. */
+/** سطور المرور (زي ما هي في الشيت) من يوم معيّن لحد دلوقتي: بيقرا من تحت لفوق على دفعات لحد ما يعدّي اليوم ده. */
+function patrolRowsSince_(sinceDay) {
+  return memo_('prows|' + sinceDay, function () {
+    const sh = patrolsSheet_(), last = sh.getLastRow(), out = [], STEP = 6000;
+    for (let end = last; end >= 2; end -= STEP) {
+      const from = Math.max(2, end - STEP + 1);
+      const vals = sh.getRange(from, 1, end - from + 1, P_HEADERS.length).getValues().map(function (r) { return r.map(fmt_); });
+      let older = false;
+      for (let i = vals.length - 1; i >= 0; i--) { if (String(vals[i][4]).slice(0, 10) < sinceDay) older = true; else out.push(vals[i]); }
+      if (older) break;
+    }
+    return out.reverse();
+  });
+}
 function visits_(since) {
   const roleOf = {};
   users_().forEach(function (x) { roleOf[x.username] = x; });
@@ -3017,8 +3031,9 @@ function visits_(since) {
     const v = touch(e.guardDate, e.unit, e.sector, e.guardUser, e.guardName, x ? ROLES[x.role] : ROLES.sec_sup, x ? x.company : '');
     v.added.push(e.item + (e.qty > 1 ? ' × ' + e.qty : ''));
   });
-  const sh = patrolsSheet_(), last = sh.getLastRow();
-  values_(sh, P_HEADERS.length, Math.max(2, last - 9999)).forEach(function (r) {
+  // كان بيقرا آخر ١٠ آلاف سطر مرور بس، والمرور بقى ~١٥ ألف سطر في اليوم، فزيارات الصبح كانت بتختفي من «لقطات الكاميرات».
+  // دلوقتي بيقرا لحد أول الفترة المطلوبة.
+  patrolRowsSince_(since).forEach(function (r) {
     if (String(r[4]).slice(0, 10) < since) return;
     const v = touch(String(r[4]), r[1], String(r[2]), String(r[6]), String(r[5]), String(r[7]), String(r[8] || ''));
     v.checked++;
