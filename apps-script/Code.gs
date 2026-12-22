@@ -3283,6 +3283,25 @@ function closeCase(token, key, result, note) {
  * فمحدش من المشرفين يستنى قراية الشيت كله (اللي كانت بتاخد ٢٠-٤٠ ثانية لأول واحد بعد كل ٥ دقايق).
  * لو مفيش تغيير، بيخلص في أقل من ثانية.
  */
+/**
+ * ▶ شغّلها مرة واحدة من المحرر (اختار trimSheets ودوس Run):
+ * بتمسح الأعمدة الفاضية اللي على يمين كل شيت (بعد آخر عمود فيه بيانات أو عنوان) والصفوف الفاضية الزيادة تحت (بتسيب ٥٠)،
+ * لأن حد جوجل (١٠ مليون خانة للملف) بيحسب الخانات الفاضية كمان. مش بتلمس أي خانة فيها بيانات.
+ * النتيجة بتظهر في Execution log: حجم كل شيت قبل وبعد والإجمالي.
+ */
+function trimSheets() {
+  const ss = SpreadsheetApp.getActive(), log = [];
+  let before = 0, after = 0;
+  ss.getSheets().forEach(function (sh) {
+    const mr = sh.getMaxRows(), mc = sh.getMaxColumns(); before += mr * mc;
+    const lc = Math.max(sh.getLastColumn(), 1), lr = Math.max(sh.getLastRow(), 1);
+    if (mc > lc) sh.deleteColumns(lc + 1, mc - lc);
+    if (sh.getMaxRows() > lr + 50) sh.deleteRows(lr + 51, sh.getMaxRows() - lr - 50);
+    const a = sh.getMaxRows() * sh.getMaxColumns(); after += a;
+    log.push(sh.getName() + ': ' + mr + '×' + mc + ' → ' + sh.getMaxRows() + '×' + sh.getMaxColumns());
+  });
+  Logger.log(log.join('\n') + '\n\nالإجمالي: ' + before.toLocaleString() + ' → ' + after.toLocaleString() + ' خانة (الحد ١٠,٠٠٠,٠٠٠)');
+}
 function installWarm() {
   ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'warmCache') ScriptApp.deleteTrigger(t); });
   ScriptApp.newTrigger('warmCache').timeBased().everyMinutes(5).create();
