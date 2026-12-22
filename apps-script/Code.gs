@@ -2641,9 +2641,11 @@ function unitSets_(u, sector) {
 function unitStats_(u, sector) {
   const S = unitSets_(u, sector), c = { counted: 0, empty: 0, heldc: 0, notYet: 0 }, er = {};
   S.list.forEach(function (x) { c[x.cat]++; if (x.cat === 'empty') er[x.reason] = (er[x.reason] || 0) + 1; });
-  const reasons = { owner: 0, agent: 0, tenant: 0, old: 0 };
+  const reasons = { owner: 0, agent: 0, tenant: 0, old: 0, susp: 0 };
   Object.keys(S.held).forEach(function (k) {
-    const r = S.held[k];
+    let r = String(S.held[k] || '');
+    // الوحدات المتعلّقة سببها جاي بـ «متعلّقة: …» — بتتحسب على سببها الحقيقي (مش «أسباب قديمة»)
+    if (r.indexOf('متعلّقة: ') === 0) { reasons.susp++; r = r.slice('متعلّقة: '.length); }
     if (r === HOLD_REASONS[0]) reasons.owner++; else if (r === HOLD_REASONS[1]) reasons.agent++; else if (r === HOLD_REASONS[2]) reasons.tenant++; else reasons.old++;
   });
   const sum = function (m) { return Object.keys(m).reduce(function (n, k) { return n + m[k]; }, 0); };

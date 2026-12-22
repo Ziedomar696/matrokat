@@ -116,6 +116,8 @@ var APP_URL = "https://script.google.com/macros/s/AKfycby5ba6BPAZxVBQQRXLTo4lO3z
     if (e.data.mt === "get" && e.source) { var v = ""; try { v = localStorage.getItem(TOK) || ""; } catch(err){} e.source.postMessage({ mt: "tok", v: v }, e.origin); }
     // المرور اللي لسه ما اتبعتش (نسخة احتياطي هنا علشان الآيفون بيمسح تخزين الـ iframe)
     if (e.data.mt === "pq") { try { if (e.data.v && e.data.v !== "[]") localStorage.setItem("mt.pq." + e.data.u, String(e.data.v)); else localStorage.removeItem("mt.pq." + e.data.u); } catch(err){} }
+    if (e.data.mt === "ui") { try { if (e.data.v) localStorage.setItem("mt.ui." + e.data.u, String(e.data.v)); } catch(err){} }
+    if (e.data.mt === "uiget" && e.source) { var w = ""; try { w = localStorage.getItem("mt.ui." + e.data.u) || ""; } catch(err){} e.source.postMessage({ mt: "ui", v: w, u: e.data.u }, e.origin); }
     if (e.data.mt === "pqget" && e.source) { var q = ""; try { q = localStorage.getItem("mt.pq." + e.data.u) || ""; } catch(err){} e.source.postMessage({ mt: "pq", v: q, u: e.data.u }, e.origin); }
   });
 
