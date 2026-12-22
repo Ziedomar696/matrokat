@@ -2260,21 +2260,27 @@ function patrolOne_(u, id, status, action, count, now, states, fx) {
   const total = Number(e.qty) || 1;
   let n = status === 'موجود' ? '' : Math.round(Number(count) || total);
   if (n !== '' && (n < 1 || n > total)) throw new Error('العدد لازم يبقى من ١ لـ ' + total + '.');
-  writePatrol_(e, status, action, u, now, n);
+  if (!writePatrol_(e, status, action, u, now, n)) return;   // نفس المرور اتسجل من شوية (إعادة محاولة): ما يتكررش ولا يفتح بلاغ تاني
   // مفقود: الكمية بتقل بالعدد المفقود، والبلاغ بيفضل مفتوح لحد ما الإدارة تقفله (اتلقوا = الكمية ترجع)
   if (status === 'مفقود' && !overseer_(ROLES[u.role])) { openCase_(e, n, action, u, now); fx.qty = true; }   // الكمية اتغيرت
   if (status !== 'موجود') fx.flags.push([e, status, u, action, n]);
 }
+// المرور المتكرر (ديسمبر ٢٠٢٦): حوالي ٣% من سطور المرور كانت نفس البند ونفس المشرف ونفس الحالة في نفس الدقيقة —
+// الطلب بيتأخر، الموبايل بيعيد المحاولة، والسيرفر يكون كتب السطر أصلًا. دلوقتي نفس المرور خلال ٣ دقايق بيتعدّى من غير ما يتكتب تاني.
+const PATROL_DUP_SEC = 180;
 function writePatrol_(e, status, action, u, now, count) {
+  const dk = 'pw|' + e.id + '|' + u.username + '|' + status, c = CacheService.getScriptCache();
+  try { if (c.get(dk)) return false; c.put(dk, '1', PATROL_DUP_SEC); } catch (x) {}
   patrolsSheet_().appendRow([e.id, e.unit, e.sector, e.item, "'" + now, u.name, u.username, ROLES[u.role], u.company || '', status, action || '', count === undefined ? '' : count]);
   // مرور مشرف أمن إعمار بيتحسب لوحده: بيتسجل في شيت المرور (والسجل ولقطات الكاميرات)،
   // بس مش بيغيّر «آخر مرور» على البند، علشان ما يتحسبش لمشرف الأمن ولا يمسح تأخيره.
-  if (overseer_(ROLES[u.role])) return;   // مرور المتابعة (إعمار / ظابط الوردية / المشرف العام) بيتسجل لوحده
+  if (overseer_(ROLES[u.role])) return true;   // مرور المتابعة (إعمار / ظابط الوردية / المشرف العام) بيتسجل لوحده
   // الحالة الميدانية + آخر مرور + آخر مرور بواسطة: جنب بعض، فكتابة واحدة بدل ٣
   entriesSheet_().getRange(e.row, EC['الحالة الميدانية'] + 1, 1, 3)
     // البلاغ (مفقود/تالف) بيتاخد فيه الإجراء وقت التسجيل، فمش بيفضل معلّق على البند:
     // بيتسجل في شيت المرور بالإجراء، والبند بيرجع عادي ويظهر في المرور الجاي من جديد
     .setValues([['', "'" + now, u.name + ' (' + ROLES[u.role] + ')']]);
+  return true;
 }
 /** «كل البنود لسه موجودة»: كل بنود الوحدة في طلب واحد. */
 function patrolMany(token, ids) {
@@ -2482,6 +2488,7 @@ const DASH_MAX_AGE = 10 * 60000;
 // fresh: الصفحة بتطلب النسخة الجاهزة الأول (فورًا) وبعدها fresh=true فتتحسب من جديد (إلا لو اتحسبت في آخر ٣٠ ثانية)
 function dashboard(token, fresh) {
   const u = auth_(token, 'dash');
+  try { CacheService.getScriptCache().put('dseen|' + scopeSig_(u), '1', 3600); } catch (e) {}   // التسخين بيجهّز اللوحة للنطاقات اللي اتفتحت آخر ساعة بس
   if (fresh) return freshCalc_('dash2|' + scopeSig_(u), function () { return dashboard_(u); });
   return cachedSWR_('dash2|' + scopeSig_(u), DASH_MAX_AGE, function () { return dashboard_(u); });
 }
@@ -2512,14 +2519,18 @@ function swrAge_(name) {
   try { const m = JSON.parse(CacheService.getScriptCache().get(name + '|meta') || 'null'); return m && String(m.tag).split('#')[0] === dataVer_() ? Date.now() - (m.at || 0) : Infinity; } catch (e) { return Infinity; }
 }
 /** تسخين لوحة المتابعة: نطاق لكل حساب شغال معاه اللوحة (الإدارة = كل القطاعات). */
+// التسخين كان بياخد ٤-٦ دقايق كل ٥ دقايق (وبيقف ٢٧% من المرات) لأنه كان بيحسب اللوحة لكل نطاق حساب.
+// دلوقتي: الإدارة + النطاقات اللي حد فتح لوحتها آخر ساعة بس، وكل نسخة تتجدد كل ١٠ دقايق، والتسخين كله ميعدّيش ~٣ دقايق.
+const WARM_DASH_EVERY = 10 * 60000;
 function warmDash_(t0) {
-  const seen = {};
+  const seen = {}, c = CacheService.getScriptCache();
   users_().filter(function (x) { return x.active && can_(x, 'dash'); })
     .sort(function (a, b) { return (a.role === 'admin' ? 0 : 1) - (b.role === 'admin' ? 0 : 1); })
     .forEach(function (x) {
       const sig = scopeSig_(x); if (seen[sig]) return; seen[sig] = 1;
-      if (Date.now() - t0 > 240000) return;                              // ميعدّيش ٤ دقايق
-      if (swrAge_('dash2|' + sig) < 5 * 60000) return;
+      if (x.role !== 'admin' && !c.get('dseen|' + sig)) return;          // محدش فاتح اللوحة دي
+      if (Date.now() - t0 > 150000) return;                              // ميعدّيش دقيقتين ونص
+      if (swrAge_('dash2|' + sig) < WARM_DASH_EVERY) return;
       try { const ver = dataVer_(); cachePutBig_('dash2|' + sig, ver + '#' + Date.now(), dashboard_(x)); } catch (e) {}
     });
   // تفاصيل الكروت التقيلة للإدارة: مين مرّ النهارده + الوحدات المترحّلة
@@ -2527,7 +2538,7 @@ function warmDash_(t0) {
   if (!admin) return;
   const day = currentShift_({}).day;
   [['pcomp2|' + day + '|all', function () { return patrolCompliance_(admin, day); }], ['carry2|all', function () { return carryReport_(admin); }]].forEach(function (j) {
-    if (Date.now() - t0 > 270000 || swrAge_(j[0]) < 5 * 60000) return;
+    if (Date.now() - t0 > 190000 || swrAge_(j[0]) < WARM_DASH_EVERY) return;
     try { cachePutBig_(j[0], dataVer_() + '#' + Date.now(), j[1]()); } catch (e) {}
   });
 }
