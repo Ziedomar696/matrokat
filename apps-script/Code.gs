@@ -1255,6 +1255,7 @@ function holdsChanged_() {
   try { PropertiesService.getScriptProperties().setProperty('H_VER', String(Date.now())); } catch (e) {}
   try { const cs = currentShift_({}); CacheService.getScriptCache().remove('late3@' + cs.day + cs.shift); } catch (e) {}
   forget_('aholds'); forget_('aholdsC'); forget_('lateMapC'); forget_('lateMap');
+  countChanged_();   // كروت «بيانات الوحدات» (معلّقة/متأخر) بتتحسب تاني
 }
 
 /** يوم ما المرور اتفتح في القطاع (yyyy-MM-dd). لو مش متسجل، بيتسجل النهارده أول مرة نلاقي المرور فيه شغال. */
@@ -2341,10 +2342,16 @@ function recentPatrolRows_() {
   cachePutBig_('precent', tag, rows);
   return rows;
 }
+// «جولاتي الأخيرة»: آخر ٨٠٠ سطر مرور كانوا بيغطوا أقل من ساعة شغل (كل المشرفين)، فجولات المشرف كانت بتختفي.
+// دلوقتي: لو مالقاش ٣٠ سطر ليه في الآخر، بيدوّر على اسمه في عمود الحساب ويجيب آخر ٣٠ سطر ليه.
 function myPatrols(token) {
   const u = auth_(token, 'patrol');
-  const rows = recentPatrolRows_().slice();
-  return rows.reverse().filter(function (r) { return r[6] === u.username; }).slice(0, 30).map(function (r) { return patrolObj_(r); });
+  const mine = recentPatrolRows_().slice().reverse().filter(function (r) { return r[6] === u.username; });
+  if (mine.length >= 30) return mine.slice(0, 30).map(function (r) { return patrolObj_(r); });
+  const sh = patrolsSheet_(), last = sh.getLastRow();
+  if (last < 2) return [];
+  const hits = sh.getRange(2, 7, last - 1, 1).createTextFinder(u.username).matchEntireCell(true).findAll();
+  return hits.slice(-30).reverse().map(function (c) { return patrolObj_(sh.getRange(c.getRow(), 1, 1, P_HEADERS.length).getValues()[0].map(fmt_)); });
 }
 function patrolObj_(r, row) {
   return { id: String(r[0]), unit: String(r[1]), sector: String(r[2]), item: String(r[3]), date: String(r[4]), by: String(r[5]), role: String(r[7]), company: String(r[8] || ''), status: String(r[9]),
@@ -2957,7 +2964,8 @@ function weeklyEval(token, ago) {
       .sort(function (x, y) { return (x.sectors[0] || '').localeCompare(y.sectors[0] || '') || (({ day: 0, both: 1, night: 2 })[x.shift] - ({ day: 0, both: 1, night: 2 })[y.shift]) || x.name.localeCompare(y.name); });
   };
   const list = ago ? cachedFor_('weval2|' + sat, 6 * 3600, run) : run();
-  return { from: days[0], to: days[6], done: ago > 0, rules: EVAL_RULES, list: list };
+  const ab = PropertiesService.getScriptProperties().getProperty('ARCH_BEFORE') || '';
+  return { from: days[0], to: days[6], done: ago > 0, rules: EVAL_RULES, list: list, archived: !!(ab && days[0] + ' 08:00' < ab) };
 }
 
 // ================================================================ CCTV
@@ -3458,6 +3466,7 @@ function warmCache() {
   warmEntries_();
   // «متأخر» بيتحسب هنا كل ٥ دقايق، فالطلبات نادرًا ما تحسبه بنفسها
   try { const cs = currentShift_({}); smallCache_('late3@' + cs.day + cs.shift, LATE_MAX_MS, lateMap_, true); } catch (e) {}
+  try { forget_('aholdsC'); smallCache_('ahold3@' + currentShift_({}).start + '#' + (PropertiesService.getScriptProperties().getProperty('H_VER') || '0'), HOLDS_MAX_MS, activeHolds_, true); } catch (e) {}
   try { warmDash_(t0); } catch (e) {}
 }
 function warmEntries_() {

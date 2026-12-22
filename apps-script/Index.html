@@ -2222,7 +2222,7 @@ details.visit table{margin-top:8px}
     $("#evalCard").hidden = false; $("#evalBody").innerHTML = '<div class="empty">بيحسب…</div>';
     run("weeklyEval", TOKEN, Number($("#evalWeek").value)).then(function(r){
       EVAL = r; var R = r.rules;
-      $("#evalHint").innerHTML = 'من <span class="num">'+esc(r.from)+'</span> لـ <span class="num">'+esc(r.to)+'</span>'+(r.done ? "" : " — الأسبوع لسه ما خلصش، النتيجة مبدئية")+
+      $("#evalHint").innerHTML = 'من <span class="num">'+esc(r.from)+'</span> لـ <span class="num">'+esc(r.to)+'</span>'+(r.done ? "" : " — الأسبوع لسه ما خلصش، النتيجة مبدئية")+(r.archived ? ' — <b>مرور الأسبوع ده (كله أو جزء منه) اتنقل لملف «أرشيف المرور»، فالالتزام هنا مش كامل</b>' : "")+
         '<br>🏅 مكافأة: التزام بالجدول '+R.reward+'٪ أو أكتر ومفيش زيارة «غير ملتزم» · ⚠ جزاء: التزام أقل من '+R.penalty+'٪ أو '+R.badAudits+' زيارات «غير ملتزم» أو أكتر · غير كده: عادي';
       var pill = function(v){ return '<span class="pill '+(v === "مكافأة" ? "p-green" : v === "جزاء" ? "p-red" : "p-amber")+'">'+(v === "مكافأة" ? "🏅 " : v === "جزاء" ? "⚠ " : "")+esc(v)+'</span>'; };
       var shl = function(x){ return x.shift === "night" ? "🌙 ليل" : x.shift === "day" ? "☀️ صبح" : "☀️🌙 الاتنين"; };
