@@ -3290,7 +3290,7 @@ function closeCase(token, key, result, note) {
  * النتيجة بتظهر في Execution log: حجم كل شيت قبل وبعد والإجمالي.
  */
 function trimSheets() {
-  const ss = SpreadsheetApp.getActive(), log = [];
+  const ss = ss_(), log = [];
   let before = 0, after = 0;
   ss.getSheets().forEach(function (sh) {
     const mr = sh.getMaxRows(), mc = sh.getMaxColumns(); before += mr * mc;
