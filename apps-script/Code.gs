@@ -261,7 +261,7 @@ function suspendUnit(token, sector, unit, reason, note) {
     forget_('susp');
     if (suspended_()[sector + '|' + want]) throw new Error('الوحدة دي متعلّقة بالفعل.');
     suspSheet_().appendRow(["'" + stamp_(new Date()), "'" + unit, sector, reason, clean_(note, 300), u.name, u.username, ROLES[u.role], '', '']);
-    forget_('susp'); forget_('aholds');
+    forget_('susp'); holdsChanged_(); countChanged_();
   } finally { lock.releaseLock(); }
   return { ok: true };
 }
@@ -274,7 +274,7 @@ function releaseUnit(token, sector, unit) {
     const hit = suspended_()[sector + '|' + String(unit || '').trim().toUpperCase()];
     if (!hit) throw new Error('الوحدة دي مش متعلّقة.');
     suspSheet_().getRange(hit.row, 9, 1, 2).setValues([["'" + stamp_(new Date()), u.name]]);
-    forget_('susp'); forget_('aholds');
+    forget_('susp'); holdsChanged_(); countChanged_();
   } finally { lock.releaseLock(); }
   return { ok: true };
 }
@@ -426,7 +426,7 @@ function activePermits_(s) {
   });
   return out;
 }
-function permitsChanged_() { try { PropertiesService.getScriptProperties().setProperty('P_VER', String(Date.now())); } catch (e) {} forget_('permits'); Object.keys(_memo).forEach(function (k) { if (k.indexOf('pu|') === 0) delete _memo[k]; }); }
+function permitsChanged_() { try { PropertiesService.getScriptProperties().setProperty('P_VER', String(Date.now())); } catch (e) {} countChanged_(); forget_('permits'); Object.keys(_memo).forEach(function (k) { if (k.indexOf('pu|') === 0) delete _memo[k]; }); }
 /** المشرف بيعلّم إن الوحدة فيها تصريح أعمال لحد تاريخ (ولو موجودة بيتعدّل التاريخ/الملاحظة). */
 function setPermit(token, sector, unit, until, note) {
   const u = auth_(token, ['add', 'admin']);
@@ -1187,10 +1187,12 @@ function clientEntry_(e) {
   if (since && base.slice(0, 10) < since) base = since;
   o.daysSince = daysSince_(base);
   // «متأخر عليه مرور» بيتحسب بس في القطاعات اللي المرور فيها شغال (مش مقفول ولا مستني اكتمال الحصر)
-  const hold = activeHolds_()[e.sector + '|' + String(e.unit).toUpperCase()];
+  const hold = holdsCached_()[e.sector + '|' + String(e.unit).toUpperCase()];
   o.held = hold ? hold.reason : '';
-  // «متأخر عليها مرور» يوم بيوم في الأسبوع الحالي: ميعادها في الجدول عدّى ومحدش من مشرفين الأمن مرّ عليها من ساعتها
-  const late = lateMap_()[e.sector + '|' + String(e.unit).toUpperCase()];
+  // «متأخر عليها مرور» يوم بيوم في الأسبوع الحالي: ميعادها في الجدول عدّى ومحدش من مشرفين الأمن مرّ عليها من ساعتها.
+  // بتيجي من نسخة جاهزة (كل ٣ دقايق) بدل ما كل بند يحسب الكمبوند كله؛ ولو البند عليه مرور أحدث من ميعاده يبقى مش متأخر على طول.
+  let late = lateMapCached_()[e.sector + '|' + String(e.unit).toUpperCase()];
+  if (late && late.from && String(e.lastCheck || '') >= late.from) late = null;
   o.lateDays = late ? late.days : 0; o.lateFrom = late ? late.day : '';
   o.overdue = !!late && o.verified && active && !hold;
   return o;
@@ -1214,7 +1216,7 @@ function lateMap_() {
           shiftPlan_(s, d, sh).forEach(function (x) {
             const k = s + '|' + x.toUpperCase();
             if (out[k] || su[k] || (last[k] && last[k] >= w[sh][0])) return;   // اتمر عليها من أول ورديتها (أو متعلّقة)
-            out[k] = { day: d, days: daysSince_(d) };
+            out[k] = { day: d, days: daysSince_(d), from: w[sh][0] };
           });
         });
       });
@@ -1222,6 +1224,39 @@ function lateMap_() {
     return out;
   });
 }
+// السرعة (ديسمبر ٢٠٢٦): فتح وحدة أو بند كان بياخد ١٧-٢٦ ثانية لأن كل بند كان بيحسب «متأخر» والمعلّقة
+// للكمبوند كله (كل القيود + مرور الأسبوع). دلوقتي النتيجة بتتحسب مرة وبتتحفظ في الكاش وكل الطلبات بتقراها.
+const LATE_MAX_MS = 3 * 60000, HOLDS_MAX_MS = 60000;
+function smallCache_(key, maxMs, build, force) {
+  const c = CacheService.getScriptCache();
+  let hit = null; try { const raw = c.get(key); hit = raw === 'big' ? cacheGetBig_(key, 'big') : JSON.parse(raw || 'null'); } catch (e) {}
+  if (!force && hit && Date.now() - hit.at < maxMs) return hit.v;
+  // حد تاني بيحسبها دلوقتي: نستخدم آخر نسخة بدل ما كله يحسب مع بعض (أول الوردية مثلًا)
+  if (!force && c.get(key + '|b')) { if (hit) return hit.v; let last = null; try { last = JSON.parse(c.get(key.split('@')[0] + '|last') || 'null'); } catch (e) {} if (last) return last.v; }
+  try { c.put(key + '|b', '1', 90); } catch (e) {}
+  try {
+    const v = build(), js = JSON.stringify({ at: Date.now(), v: v });
+    if (js.length < 95000) { try { c.put(key, js, 21600); c.put(key.split('@')[0] + '|last', js, 21600); } catch (e) {} }
+    else { cachePutBig_(key, 'big', { at: Date.now(), v: v }); try { c.put(key, 'big', 21600); } catch (e) {} }   // كبيرة: على أجزاء
+    return v;
+  } finally { try { c.remove(key + '|b'); } catch (e) {} }
+}
+function lateMapCached_() {
+  return memo_('lateMapC', function () { const cs = currentShift_({}); return smallCache_('late3@' + cs.day + cs.shift, LATE_MAX_MS, lateMap_); });
+}
+function holdsCached_() {
+  return memo_('aholdsC', function () {
+    const v = PropertiesService.getScriptProperties().getProperty('H_VER') || '0';
+    return smallCache_('ahold3@' + currentShift_({}).start + '#' + v, HOLDS_MAX_MS, activeHolds_);
+  });
+}
+/** تعليق/فك تعليق/متعلّقة: النسخة الجاهزة من المعلّقة بتتلغي على طول (والمتأخر بيتحسب تاني). */
+function holdsChanged_() {
+  try { PropertiesService.getScriptProperties().setProperty('H_VER', String(Date.now())); } catch (e) {}
+  try { const cs = currentShift_({}); CacheService.getScriptCache().remove('late3@' + cs.day + cs.shift); } catch (e) {}
+  forget_('aholds'); forget_('aholdsC'); forget_('lateMapC'); forget_('lateMap');
+}
+
 /** يوم ما المرور اتفتح في القطاع (yyyy-MM-dd). لو مش متسجل، بيتسجل النهارده أول مرة نلاقي المرور فيه شغال. */
 function patrolOpenSince_(sector) {
   const m = memo_('popen', function () { return PropertiesService.getScriptProperties().getProperties(); });
@@ -1768,7 +1803,7 @@ function holdUnit(token, sector, unit, reason, note, counting) {
   }
   const now = stamp_(new Date());
   holdsSheet_().appendRow(["'" + now, "'" + unit, sector, reason, clean_(note, 300), u.name, u.username, ROLES[u.role], u.company || '']);
-  if (counting) countChanged_();
+  if (counting) countChanged_(); else holdsChanged_();
   return { ok: true, at: now, reason: reason };
 }
 /** الوحدات المعلّقة دلوقتي: آخر تعليق (من مشرفين الأمن) ومفيش مرور فعلي على الوحدة بعده.
@@ -2604,8 +2639,20 @@ function unitsList(token, f) {
   return { total: list.length, overdueDays: od, units: list.slice(0, 1500), stats: unitStats_(u, f.sector) };
 }
 /** تصنيف وحدات القطاع (أو كل القطاعات في نطاق الحساب): {list: [{sector, unit, cat, reason}], late, held, missing, damaged} */
+// «بيانات الوحدات»: الكروت والقوايم بتاخد من نسخة جاهزة لحد دقيقتين (بتتلغي لو «مفيش متروكات» أو التعليق أو التصاريح اتغيّروا)
+const USETS_MAX_MS = 120000;
 function unitSets_(u, sector) {
   return memo_('usets|' + scopeSig_(u) + '|' + (sector || ''), function () {
+    const name = 'usets2|' + scopeSig_(u) + '|' + (sector || ''), xv = PropertiesService.getScriptProperties().getProperty('X_VER') || '0';
+    let meta = null; try { meta = JSON.parse(CacheService.getScriptCache().get(name + '|meta') || 'null'); } catch (e) {}
+    if (meta && String(meta.tag).split('#')[0] === xv && Date.now() - (meta.at || 0) < USETS_MAX_MS) { const hit = cacheGetBig_(name, meta.tag); if (hit) return hit; }
+    const v = unitSetsRaw_(u, sector);
+    cachePutBig_(name, xv + '#' + Date.now(), v);
+    return v;
+  });
+}
+function unitSetsRaw_(u, sector) {
+  return (function () {
     const secs = lists_().sectors.filter(function (s) { return inScope_(u, s) && (!sector || s === sector); }), inSec = {};
     secs.forEach(function (s) { inSec[s] = 1; });
     const real = {}, empty = {}, late = {}, name = {};
@@ -2635,7 +2682,7 @@ function unitSets_(u, sector) {
     });
     const permits = {}; secs.forEach(function (s) { const m = activePermits_(s); Object.keys(m).forEach(function (K) { permits[s + '|' + K] = m[K].note || ''; name[s + '|' + K] = m[K].unit; }); });
     return { secs: secs, list: list, late: late, held: held, missing: missing, damaged: damaged, name: name, permits: permits };
-  });
+   })();
 }
 /** أرقام كروت «بيانات الوحدات». */
 function unitStats_(u, sector) {
@@ -3245,6 +3292,8 @@ function installWarm() {
 function warmCache() {
   const t0 = Date.now();
   warmEntries_();
+  // «متأخر» بيتحسب هنا كل ٥ دقايق، فالطلبات نادرًا ما تحسبه بنفسها
+  try { const cs = currentShift_({}); smallCache_('late3@' + cs.day + cs.shift, LATE_MAX_MS, lateMap_, true); } catch (e) {}
   try { warmDash_(t0); } catch (e) {}
 }
 function warmEntries_() {
