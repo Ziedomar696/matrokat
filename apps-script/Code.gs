@@ -382,8 +382,10 @@ function shiftPlan_(s, day, sh) {
   const p = weekPlan_(s, day)[weekPos_(day).dow], other = sh === 'day' ? 'night' : 'day';
   const cv = coverage_()[s] || { day: 0, night: 0 };
   if (!cv[sh] && cv[other]) return [];                        // الوردية دي مفيهاش حد: وحداتها راحت للتانية
-  return cv[sh] && !cv[other] ? p[sh].concat(p[other]) : p[sh];   // هو لوحده في القطاع: ياخد الكل
-  // (وحدات تصاريح الأعمال ليها مرور يومي لوحده — شوف permitUnits_ و mySchedule_)
+  const all = cv[sh] && !cv[other] ? p[sh].concat(p[other]) : p[sh];   // هو لوحده في القطاع: ياخد الكل
+  // وحدات تصاريح الأعمال ليها مرور يومي لوحده (permitUnits_)، فمتتكررش في الجدول العادي في الأيام اللي التصريح شغال فيها
+  const pm = {}; permitUnits_(s, day).forEach(function (x) { pm[x.toUpperCase()] = 1; });
+  return all.filter(function (x) { return !pm[String(x).toUpperCase()]; });
 }
 // ---------------------------------------------------------------- وحدات فيها تصاريح أعمال (مرور يومي لحد نهاية التصريح)
 const PERMITS_SHEET = 'وحدات فيها تصاريح أعمال';
@@ -1850,6 +1852,78 @@ function holdsSince_(start) {
 }
 
 /** سطور المرور من وقت معيّن لحد دلوقتي (بيقرا من آخر الشيت لورا لحد ما يعدّي الوقت ده). */
+// ---------------------------------------------------------------- كاش المرور الدوري (ديسمبر ٢٠٢٦)
+// شيت المرور بيكبر ~١٥ ألف سطر في اليوم، وكل شاشة مرور كانت بتقراه من تحت لفوق (أسبوع = ~١٠٠ ألف سطر).
+// دلوقتي التسخين (كل ٥ دقايق) بيحفظ آخر PC_DAYS يوم من الشيت في الكاش، والطلب بيقرا من الكاش + السطور اللي اتضافت بعده بس.
+// المرور بيتضاف في آخر الشيت بس (مفيش تعديل ولا مسح من البرنامج)، فالسطور الجديدة دايمًا تحت.
+// الأمان: لو آخر سطر في الكاش مش هو نفس السطر في الشيت (أرشيف/مسح بإيد) الكاش بيتلغي والطلب بيقرا الشيت زي الأول.
+// وكل نص ساعة التسخين بيبني الكاش من الأول، فأي تعديل بإيد في الشيت بيظهر خلال نص ساعة (أو فورًا بـ patrolCacheClear).
+const PC_DAYS = 8, PC_FULL_MS = 30 * 60e3, PC_RECENT_MS = 6 * 3600e3, PC_MAX_TAIL = 20000;
+function pcVer_() { try { return PropertiesService.getScriptProperties().getProperty('PC_VER') || '0'; } catch (e) { return '0'; } }
+function pcBase_() { return dayKey_(new Date(Date.now() - PC_DAYS * 864e5)) + ' 00:00'; }
+function pcSig_(r) { return [r[0], fmt_(r[4]), r[6]].join('|'); }
+/** يلغي كاش المرور (بعد الأرشيف، أو لو حد عدّل شيت المرور بإيده). */
+function patrolCacheReset_() {
+  try { PropertiesService.getScriptProperties().setProperty('PC_VER', String(Date.now()) + Math.floor(Math.random() * 1000)); } catch (e) {}
+  forget_('pcache'); delete _memo.pbase;
+}
+/** ▶ تشغيل يدوي من المحرر: لو عدّلت أو مسحت سطور في شيت المرور بإيدك وعايزها تظهر على طول. */
+function patrolCacheClear() { patrolCacheReset_(); Logger.log('تمام: كاش المرور اتمسح، وأول طلب أو تسخين هيبنيه من الشيت.'); }
+/** الكاش + السطور الجديدة من الشيت: {base, last, sig, rows: [سطور الشيت بالترتيب]} أو null (الطلب يقرا الشيت). */
+function pcLoad_() {
+  return memo_('pcache', function () {
+    const c = cacheGetBig_('pcache', pcVer_());
+    if (!c || !c.rows || !c.last) return null;
+    const sh = patrolsSheet_(), last = sh.getLastRow();
+    if (last < c.last || last - c.last > PC_MAX_TAIL) return null;
+    if (pcSig_(sh.getRange(c.last, 1, 1, P_HEADERS.length).getValues()[0]) !== c.sig) return null;   // الشيت اتغير من فوق (أرشيف/مسح)
+    if (last > c.last) {
+      const tail = sh.getRange(c.last + 1, 1, last - c.last, P_HEADERS.length).getValues().map(function (r) { return r.map(fmt_); });
+      c.rows = c.rows.concat(tail); c.last = last; c.sig = pcSig_(tail[tail.length - 1]); c.added = tail.length;
+    }
+    return c;
+  });
+}
+/** الكاش لو بيغطي الوقت ده. الأوقات القريبة (آخر ٦ ساعات) أسرع من الشيت مباشرة (دفعة أو اتنين). */
+function pcFor_(start) {
+  const recent = Utilities.formatDate(new Date(Date.now() - PC_RECENT_MS), TZ, 'yyyy-MM-dd HH:mm');
+  if (String(start) >= recent) return null;
+  const pc = pcLoad_();
+  return pc && String(start) >= pc.base ? pc : null;
+}
+/** التسخين: كل ٥ دقايق بيضيف السطور الجديدة للكاش، وكل نص ساعة بيبنيه من الشيت من الأول. */
+function warmPatrols_() {
+  const c = CacheService.getScriptCache(), ver = pcVer_();
+  if (c.get('pcache|building')) return;
+  let meta = null; try { meta = JSON.parse(c.get('pcache|meta') || 'null'); } catch (e) {}
+  const full = Number(c.get('pcache|full') || 0), base = pcBase_();
+  c.put('pcache|building', '1', 120);
+  try {
+    if (meta && meta.tag === ver && Date.now() - full < PC_FULL_MS) {
+      const pc = pcLoad_();
+      if (pc) {
+        let k = 0; while (k < pc.rows.length && String(pc.rows[k][4]) < base) k++;   // اللي عدّى عليه أكتر من PC_DAYS يوم بيخرج
+        if (pc.added || k) { cachePutBig_('pcache', ver, { base: base, last: pc.last, sig: pc.sig, rows: k ? pc.rows.slice(k) : pc.rows }); }
+        return;
+      }
+    }
+    const sh = patrolsSheet_(), last = sh.getLastRow(), out = [], STEP = 6000;
+    if (last < 2) return;
+    for (let end = last; end >= 2; end -= STEP) {
+      const from = Math.max(2, end - STEP + 1);
+      const vals = sh.getRange(from, 1, end - from + 1, P_HEADERS.length).getValues().map(function (r) { return r.map(fmt_); });
+      let older = false;
+      for (let i = vals.length - 1; i >= 0; i--) { if (String(vals[i][4]) < base) { older = true; break; } out.push(vals[i]); }
+      if (older) break;
+    }
+    out.reverse();
+    // آخر سطر في الشيت (حتى لو قديم) هو العلامة اللي الطلبات بتتأكد منها
+    const lastRow = out.length ? out[out.length - 1] : sh.getRange(last, 1, 1, P_HEADERS.length).getValues()[0].map(fmt_);
+    cachePutBig_('pcache', ver, { base: base, last: last, sig: pcSig_(lastRow), rows: out });
+    c.put('pcache|full', String(Date.now()), 21600);
+    forget_('pcache');
+  } finally { c.remove('pcache|building'); }
+}
 // السرعة: شيت المرور بيكبر ~١٣ ألف سطر في اليوم. القراية بتحصل مرة واحدة في الطلب (من أقدم وقت محتاجينه)،
 // وأي طلب لوقت أحدث بيتفلتر منها بدل ما يقرا الشيت تاني. اللوحة كانت بتقرا الشيت كله ~٤ مرات.
 function patrolsSince_(start) {
@@ -1867,6 +1941,17 @@ function patrolsPreload_(day) {
   patrolsSince_(shiftWindows_(sat).day[0]);
 }
 function patrolsRead_(start) {
+  const pc = pcFor_(start);
+  if (pc) {
+    const out = [];
+    for (let i = pc.rows.length - 1; i >= 0; i--) {
+      const r = pc.rows[i], at = String(r[4]);
+      if (at < start) break;
+      out.push({ unit: String(r[1]).trim().toUpperCase(), sector: String(r[2]).trim(), at: at, role: String(r[7]).trim(), status: String(r[9]).trim(),
+        id: String(r[0]), item: String(r[3]), by: String(r[5]), user: String(r[6] || '').trim().toLowerCase(), action: String(r[10] || ''), unitRaw: String(r[1]).trim(), count: r[11] === '' || r[11] == null ? '' : Number(r[11]) });
+    }
+    return out;
+  }
   {
     const sh = patrolsSheet_(), last = sh.getLastRow(), out = [], STEP = 6000;
     for (let end = last; end >= 2; end -= STEP) {
@@ -3006,6 +3091,8 @@ function withCam_(o, date, unit, user, cams) {
 /** سطور المرور (زي ما هي في الشيت) من يوم معيّن لحد دلوقتي: بيقرا من تحت لفوق على دفعات لحد ما يعدّي اليوم ده. */
 function patrolRowsSince_(sinceDay) {
   return memo_('prows|' + sinceDay, function () {
+    const pc = pcFor_(sinceDay + ' 00:00');
+    if (pc) return pc.rows.filter(function (r) { return String(r[4]).slice(0, 10) >= sinceDay; });
     const sh = patrolsSheet_(), last = sh.getLastRow(), out = [], STEP = 6000;
     for (let end = last; end >= 2; end -= STEP) {
       const from = Math.max(2, end - STEP + 1);
@@ -3426,7 +3513,7 @@ function archivePatrols() {
     props.deleteProperty('ARCH_PENDING');
     props.setProperty('ARCH_BEFORE', p.cutoff);
   } finally { lock.releaseLock(); }
-  recentPatrolsChanged_();
+  recentPatrolsChanged_(); patrolCacheReset_();
   Logger.log('اتنقل ' + p.n.toLocaleString() + ' سطر (من ' + p.from + ' لحد ' + p.to + ') للأرشيف، واتمسحوا من شيت المرور.');
 }
 /** ▶ مرة واحدة: تريجر النقل كل سبت الساعة ٣ الفجر. */
@@ -3464,6 +3551,7 @@ function installWarm() {
 function warmCache() {
   const t0 = Date.now();
   warmEntries_();
+  try { warmPatrols_(); } catch (e) {}
   // «متأخر» بيتحسب هنا كل ٥ دقايق، فالطلبات نادرًا ما تحسبه بنفسها
   try { const cs = currentShift_({}); smallCache_('late3@' + cs.day + cs.shift, LATE_MAX_MS, lateMap_, true); } catch (e) {}
   try { forget_('aholdsC'); smallCache_('ahold3@' + currentShift_({}).start + '#' + (PropertiesService.getScriptProperties().getProperty('H_VER') || '0'), HOLDS_MAX_MS, activeHolds_, true); } catch (e) {}
